@@ -7,13 +7,22 @@ from urllib.parse import quote
 import uuid
 from zoneinfo import ZoneInfo
 
+from bs4 import BeautifulSoup
 import feedparser
 from groq import Groq
 import requests
 import streamlit as st
 
+# Import sicuro del motore di ricerca Web DuckDuckGo
+try:
+    from duckduckgo_search import DDGS
+
+    DDGS_AVAILABLE = True
+except Exception:
+    DDGS_AVAILABLE = False
+
 st.set_page_config(
-    page_title="AI Team PC — GPT-OSS 120B + Gemini",
+    page_title="AI Team PC — Potenziamento 1 (Web + Articoli Completi)",
     page_icon="🖥️",
     layout="wide",
 )
@@ -35,7 +44,7 @@ def require_login():
     with col2:
         st.title("🖥️ Il Mio Hub AI per PC")
         st.caption(
-            "Potenziato da OpenAI GPT-OSS 120B (Groq) + Google Gemini 2.5 Flash"
+            "OpenAI GPT-OSS 120B + Gemini 2.5 Flash · Ricerca Web Totale attiva"
         )
         with st.form("login_form"):
             pwd = st.text_input("Password del sito", type="password")
@@ -94,7 +103,6 @@ def call_groq_sdk(
     reasoning_effort="medium",
 ):
     client = Groq(api_key=api_key)
-
     kwargs = {
         "model": model,
         "messages": [
@@ -107,7 +115,6 @@ def call_groq_sdk(
         "stream": False,
         "stop": None,
     }
-
     if "gpt-oss" in model:
         kwargs["reasoning_effort"] = reasoning_effort
 
@@ -236,72 +243,182 @@ def fetch_active_reminders():
         return None
 
 
-# ---------- 4. MOTORE NOTIZIE IN TEMPO REALE ----------
+# ---------- 4. POTENZIAMENTO #1: RICERCA WEB TOTALE + LETTURA ARTICOLI COMPLETI ----------
 def clean_html(raw_html):
     no_tags = re.sub(r"<[^>]+>", " ", str(raw_html or ""))
     return re.sub(r"\s+", " ", html.unescape(no_tags)).strip()
 
 
-@st.cache_data(ttl=180, show_spinner=False)
-def fetch_news(query):
-    res = requests.get(
-        "https://news.google.com/rss/search",
-        params={"q": query, "hl": "it", "gl": "IT", "ceid": "IT:it"},
-        headers={"User-Agent": "Mozilla/5.0"},
-        timeout=15,
-    )
-    res.raise_for_status()
-    feed = feedparser.parse(res.content)
-    items = []
-
-    for entry in feed.entries[:8]:
-        title = clean_html(entry.get("title", ""))
-        summary = clean_html(entry.get("summary", ""))
-        link = str(entry.get("link", "")).strip()
-        src = entry.get("source", {})
-        source = (
-            src.get("title", "Google News")
-            if hasattr(src, "get")
-            else "Google News"
-        )
-        published = str(entry.get("published", "Oggi"))
-
-        if title and link.startswith(("http://", "https://")):
-            items.append(
-                {
-                    "title": title,
-                    "summary": summary if summary != title else "",
-                    "link": link,
-                    "source": str(source),
-                    "published": published,
-                }
+def extract_full_article_text(url, max_chars=2500):
+    """Entra dentro il link dell'articolo, rimuove pubblicità e menu, e legge il testo vero."""
+    if not url or "news.google.com" in url:
+        return ""
+    try:
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             )
-    return items
+        }
+        res = requests.get(url, headers=headers, timeout=8)
+        if not res.ok or "text/html" not in res.headers.get("Content-Type", ""):
+            return ""
+
+        soup = BeautifulSoup(res.text, "html.parser")
+        for tag in soup(
+            ["script", "style", "nav", "footer", "header", "aside", "form"]
+        ):
+            tag.decompose()
+
+        paragraphs = []
+        for p in soup.find_all("p"):
+            txt = re.sub(r"\s+", " ", p.get_text()).strip()
+            if len(txt) >= 60:
+                paragraphs.append(txt)
+
+        full_text = "\n".join(paragraphs)
+        return full_text[:max_chars].strip()
+    except Exception:
+        return ""
+
+
+@st.cache_data(ttl=180, show_spinner=False)
+def search_web_and_news(query, search_mode="news", read_full_articles=True):
+    """Cerca su DuckDuckGo (Notizie + Web) e Google News, ed estrae il testo completo degli articoli."""
+    items = []
+    seen_links = set()
+
+    # 1. Ricerca diretta con DuckDuckGo (fornisce link diretti agli articoli veri!)
+    if DDGS_AVAILABLE:
+        try:
+            with DDGS() as ddgs:
+                if search_mode == "web":
+                    ddg_results = list(
+                        ddgs.text(query, region="it-it", max_results=6)
+                    )
+                    for r in ddg_results:
+                        link = str(r.get("href", "")).strip()
+                        title = clean_html(r.get("title", ""))
+                        body = clean_html(r.get("body", ""))
+                        if link and title and link not in seen_links:
+                            seen_links.add(link)
+                            items.append(
+                                {
+                                    "title": title,
+                                    "summary": body,
+                                    "link": link,
+                                    "source": "Ricerca Web",
+                                    "published": "Web",
+                                    "full_text": "",
+                                }
+                            )
+                else:
+                    ddg_news = list(
+                        ddgs.news(query, region="it-it", max_results=6)
+                    )
+                    for r in ddg_news:
+                        link = str(r.get("url", "")).strip()
+                        title = clean_html(r.get("title", ""))
+                        body = clean_html(r.get("body", ""))
+                        source = str(r.get("source", "News Web"))
+                        date = str(r.get("date", "Oggi"))[:16]
+                        if link and title and link not in seen_links:
+                            seen_links.add(link)
+                            items.append(
+                                {
+                                    "title": title,
+                                    "summary": body,
+                                    "link": link,
+                                    "source": source,
+                                    "published": date,
+                                    "full_text": "",
+                                }
+                            )
+        except Exception:
+            pass
+
+    # 2. Integrazione / Fallback con Google News RSS
+    if len(items) < 5:
+        try:
+            res = requests.get(
+                "https://news.google.com/rss/search",
+                params={"q": query, "hl": "it", "gl": "IT", "ceid": "IT:it"},
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=12,
+            )
+            if res.ok:
+                feed = feedparser.parse(res.content)
+                for entry in feed.entries[:6]:
+                    title = clean_html(entry.get("title", ""))
+                    summary = clean_html(entry.get("summary", ""))
+                    link = str(entry.get("link", "")).strip()
+                    src = entry.get("source", {})
+                    source = (
+                        src.get("title", "Google News")
+                        if hasattr(src, "get")
+                        else "Google News"
+                    )
+                    published = str(entry.get("published", "Oggi"))
+
+                    if title and link and link not in seen_links:
+                        seen_links.add(link)
+                        items.append(
+                            {
+                                "title": title,
+                                "summary": summary if summary != title else "",
+                                "link": link,
+                                "source": str(source),
+                                "published": published,
+                                "full_text": "",
+                            }
+                        )
+        except Exception:
+            pass
+
+    # 3. Lettura completa del testo dei primi 4 articoli diretti
+    if read_full_articles:
+        read_count = 0
+        for item in items:
+            if read_count >= 4:
+                break
+            extracted = extract_full_article_text(item["link"])
+            if extracted:
+                item["full_text"] = extracted
+                read_count += 1
+
+    return items[:7]
 
 
 # ---------- 5. AGENTI E COLLABORAZIONE ----------
 ORCHESTRATOR_SYSTEM = """
 Sei il Direttore di un sistema Multi-Agente. Analizza il messaggio dell'utente e restituisci SOLO un JSON valido:
 {
-  "intent": "reminder" | "news" | "chat",
+  "intent": "reminder" | "news" | "web" | "chat",
   "complex": true | false,
-  "news_query": "argomento da cercare su Google News se intent è news, altrimenti stringa vuota",
+  "search_query": "parole chiave da cercare se intent è news o web, altrimenti stringa vuota",
   "reminder_task": "attività da ricordare se intent è reminder, altrimenti stringa vuota",
   "reminder_iso": "YYYY-MM-DDTHH:MM nel fuso Europe/Rome se intent è reminder e l'ora è presente, altrimenti null",
   "clarification": "domanda in italiano se manca l'orario del promemoria, altrimenti stringa vuota"
 }
+
+Regole:
+- "reminder": quando l'utente vuole essere avvisato a una certa ora o fissa un promemoria.
+- "news": quando chiede ultime notizie, attualità, sport, finanza o cosa succede oggi.
+- "web": quando chiede informazioni aggiornate da cercare su internet (prezzi, classifiche, siti, fatti recenti).
+- "chat": per domande normali, studio, codice, scrittura o ragionamento.
 """
 
 REPORTER_SYSTEM = """
-Sei il 🕵️‍♂️ Giornalista AI. Organizza in punti chiari e oggettivi le notizie appena scaricate da Google News, citando sempre i numeri delle fonti [1], [2], ecc. Non inventare nulla.
+Sei il 🕵️‍♂️ Giornalista Investigativo AI. Hai a disposizione non solo i titoli, ma anche il TESTO COMPLETO estratto dagli articoli web.
+Estrai tutti i fatti concreti, i numeri, i nomi e i dettagli importanti citando sempre le fonti con [1], [2], ecc.
 """
 
 ANALYST_SYSTEM = """
-Sei il 🧠 Analista Capo (basato su GPT-OSS 120B). Il tuo compito è SPIEGARE in modo chiarissimo, approfondito e semplice cosa significano queste notizie o risolvere il problema posto dall'utente.
+Sei il 🧠 Analista Capo (basato su GPT-OSS 120B). Il tuo compito è SPIEGARE in modo chiarissimo, approfondito e semplice i fatti estratti dagli articoli completi o risolvere il problema posto dall'utente.
 """
 
 REVIEWER_SYSTEM = """
-Sei il ⚖️ Revisore Finale. Unisci i fatti del Giornalista e la spiegazione dell'Analista in una risposta perfetta, ordinata, facile da leggere e verificata rispetto alle fonti [1], [2].
+Sei il ⚖️ Revisore Finale. Unisci i fatti dettagliati del Giornalista e la spiegazione dell'Analista in una risposta completa, ordinata, facile da leggere e verificata rispetto alle fonti [1], [2].
 """
 
 CHAT_SYSTEM = """
@@ -329,43 +446,60 @@ def run_router(user_text, preferred_provider):
 
 
 def run_news_collaboration(query, items, collaborate, reasoning_level):
-    evidence = "\n\n".join(
-        f"[{i}] Titolo: {it['title']}\nDettagli: {it['summary']}\nFonte: {it['source']} ({it['published']})"
-        for i, it in enumerate(items, start=1)
-    )
+    evidence_blocks = []
+    full_read_count = 0
+
+    for i, it in enumerate(items, start=1):
+        if it.get("full_text"):
+            full_read_count += 1
+            content_part = (
+                f"TESTO COMPLETO ARTICOLO:\n{it['full_text']}"
+            )
+        else:
+            content_part = f"Riassunto: {it['summary']}"
+
+        evidence_blocks.append(
+            f"[{i}] Titolo: {it['title']}\nFonte: {it['source']} ({it['published']})\n{content_part}"
+        )
+
+    evidence = "\n\n---\n\n".join(evidence_blocks)
 
     if collaborate:
         rep_text, p1 = ask_ai(
             REPORTER_SYSTEM,
-            f"Tema: {query}\n\nNotizie:\n{evidence}",
+            f"Tema: {query}\n\nFonti e Articoli Completi:\n{evidence}",
             prefer="gemini",
             temperature=0.2,
         )
         ana_text, p2 = ask_ai(
             ANALYST_SYSTEM,
-            f"Tema: {query}\n\nNotizie:\n{evidence}\n\nLavoro del Giornalista:\n{rep_text}",
+            f"Tema: {query}\n\nFonti:\n{evidence}\n\nFatti estratti dal Giornalista:\n{rep_text}",
             prefer="groq",
             temperature=0.5,
             reasoning_effort=reasoning_level,
         )
         fin_text, p3 = ask_ai(
             REVIEWER_SYSTEM,
-            f"Notizie:\n{evidence}\n\nGiornalista:\n{rep_text}\n\nAnalista:\n{ana_text}",
+            f"Fonti:\n{evidence}\n\nGiornalista:\n{rep_text}\n\nAnalista:\n{ana_text}",
             prefer="groq",
             temperature=0.3,
             reasoning_effort="medium",
         )
-        badge = f"🤝 Squadra AI — Giornalista: {p1} · Analista: {p2} · Revisore: {p3}"
+        badge = (
+            f"📄 {full_read_count} articoli completi letti · 🤝 Giornalista: {p1} · "
+            f"Analista: {p2} · Revisore: {p3}"
+        )
         return rep_text, ana_text, fin_text, badge
     else:
         fin_text, p1 = ask_ai(
             ANALYST_SYSTEM,
-            f"Tema: {query}\n\nNotizie:\n{evidence}",
+            f"Tema: {query}\n\nFonti e Articoli Completi:\n{evidence}",
             prefer="groq",
             temperature=0.5,
             reasoning_effort=reasoning_level,
         )
-        return "", "", fin_text, f"Spiegazione elaborata da {p1}"
+        badge = f"📄 {full_read_count} articoli completi letti · Spiegazione da {p1}"
+        return "", "", fin_text, badge
 
 
 # ---------- 6. BARRA LATERALE PC ----------
@@ -394,6 +528,10 @@ with st.sidebar:
         "Potenza Ragionamento (GPT-OSS 120B)",
         options=["low", "medium", "high"],
         value="medium",
+    )
+
+    read_full_toggle = st.checkbox(
+        "📄 Leggi testo completo degli articoli", value=True
     )
 
     force_team = st.checkbox(
@@ -440,7 +578,10 @@ with st.sidebar:
 st.title("🖥️ Il Mio Team di AI Personale")
 
 tab_chat, tab_news = st.tabs(
-    ["💬 Chat Unificata (Tuttofare, Promemoria e News)", "📰 Reparto Notizie"]
+    [
+        "💬 Chat Unificata (Tuttofare, Promemoria, Web e News)",
+        "📰 Reparto Notizie & Lettura Articoli",
+    ]
 )
 
 with tab_chat:
@@ -451,7 +592,7 @@ with tab_chat:
                 st.caption(m["meta"])
 
     user_prompt = st.chat_input(
-        "Scrivi qui la tua richiesta per il Team AI..."
+        "Chiedi qualsiasi cosa, cerca sul Web, chiedi notizie o imposta un promemoria..."
     )
 
     if user_prompt:
@@ -509,14 +650,19 @@ with tab_chat:
                                 )
                                 meta = "⏰ Segretario AI"
 
-                    elif intent == "news":
+                    elif intent in {"news", "web"}:
                         q = (
-                            str(route.get("news_query") or "").strip()
+                            str(route.get("search_query") or "").strip()
                             or user_prompt
                         )
-                        items = fetch_news(q)
+                        mode = "web" if intent == "web" else "news"
+                        items = search_web_and_news(
+                            q,
+                            search_mode=mode,
+                            read_full_articles=read_full_toggle,
+                        )
                         if not items:
-                            reply = f"Non ho trovato notizie recenti su **{q}**."
+                            reply = f"Non ho trovato risultati recenti su **{q}**."
                             meta = "🕵️‍♂️ Giornalista AI"
                         else:
                             _, _, explanation, meta = run_news_collaboration(
@@ -524,9 +670,14 @@ with tab_chat:
                             )
                             links_md = "\n".join(
                                 f"- [{i}] [{it['title']}]({it['link']}) *({it['source']})*"
-                                for i, it in enumerate(items[:5], start=1)
+                                + (
+                                    " — 📄 *Articolo completo letto*"
+                                    if it.get("full_text")
+                                    else ""
+                                )
+                                for i, it in enumerate(items[:6], start=1)
                             )
-                            reply = f"### 📰 Notizie spiegate su: {q}\n\n{explanation}\n\n**Fonti in tempo reale:**\n{links_md}"
+                            reply = f"### 🌐 Risultati approfonditi su: {q}\n\n{explanation}\n\n**Fonti lette in tempo reale:**\n{links_md}"
 
                     else:
                         history_txt = "\n".join(
@@ -611,9 +762,9 @@ with tab_chat:
                     st.rerun()
 
 
-# ---------- 8. SCHEDA REPARTO NOTIZIE ----------
+# ---------- 8. SCHEDA REPARTO NOTIZIE & RICERCA WEB ----------
 with tab_news:
-    col1, col2, col3 = st.columns([2, 2, 1])
+    col1, col2, col3, col4 = st.columns([2, 2, 1, 1])
     with col1:
         cat = st.selectbox(
             "Scegli il Reparto",
@@ -634,12 +785,20 @@ with tab_news:
             placeholder="Es. Juventus, Azioni Nvidia, Tennis...",
         )
     with col3:
+        search_type = st.selectbox(
+            "Modalità",
+            options=["news", "web"],
+            format_func=lambda x: "📰 Notizie"
+            if x == "news"
+            else "🌐 Tutto il Web",
+        )
+    with col4:
         st.write("")
         st.write("")
-        collab_news = st.checkbox("🤝 Collaborazione AI", value=True)
+        collab_news = st.checkbox("🤝 Squadra AI", value=True)
 
     if st.button(
-        "🔍 Cerca Notizie e Spiegale con GPT-OSS 120B", type="primary"
+        "🔍 Cerca, Leggi gli Articoli Completi e Spiega", type="primary"
     ):
         query = (
             sub.strip()
@@ -650,12 +809,16 @@ with tab_news:
             st.warning("Scrivi un argomento da cercare.")
         else:
             with st.spinner(
-                "Scarico le notizie in tempo reale e attivo la squadra AI..."
+                "Cerco sul web, apro gli articoli completi e attivo la squadra AI..."
             ):
                 try:
-                    items = fetch_news(query)
+                    items = search_web_and_news(
+                        query,
+                        search_mode=search_type,
+                        read_full_articles=read_full_toggle,
+                    )
                     if not items:
-                        st.warning("Nessuna notizia trovata.")
+                        st.warning("Nessun risultato trovato.")
                     else:
                         rep, ana, fin, badge = run_news_collaboration(
                             query, items, collab_news, reasoning_level
@@ -681,16 +844,24 @@ with tab_news:
             with st.expander(
                 "🔍 Guarda come hanno collaborato il Giornalista (Gemini) e l'Analista (GPT-OSS 120B)"
             ):
-                st.markdown("#### 🕵️‍♂️ Raccolta fatti del Giornalista")
+                st.markdown("#### 🕵️‍♂️ Fatti estratti dagli articoli completi")
                 st.markdown(res["rep"])
                 st.markdown(
                     "#### 🧠 Analisi approfondita di OpenAI GPT-OSS 120B"
                 )
                 st.markdown(res["ana"])
 
-        st.markdown("#### 🔗 Fonti in tempo reale")
+        st.markdown("#### 🔗 Fonti e Testo Letto")
         for i, it in enumerate(res["items"], start=1):
             with st.container(border=True):
+                badge_read = (
+                    " · 📄 **Articolo completo letto dall'AI**"
+                    if it.get("full_text")
+                    else " · 📝 *Riassunto letto*"
+                )
                 st.markdown(f"**[{i}] {it['title']}**")
-                st.caption(f"{it['source']} · {it['published']}")
-                st.link_button("Apri articolo", it["link"])
+                st.caption(f"{it['source']} · {it['published']}{badge_read}")
+                if it.get("full_text"):
+                    with st.expander("Leggi il testo estratto dall'articolo"):
+                        st.write(it["full_text"])
+                st.link_button("Apri sito originale", it["link"])
