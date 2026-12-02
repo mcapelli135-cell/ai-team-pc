@@ -2,3 +2,5 @@ streamlit>=1.40,<2
 groq>=0.18.0
 requests>=2.31,<3
 feedparser>=6.0,<7
+duckduckgo-search>=7.0.0
+beautifulsoup4>=4.12.0
