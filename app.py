@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import io
 import requests
 import feedparser
 import pandas as pd
@@ -13,7 +14,6 @@ from duckduckgo_search import DDGS
 from pypdf import PdfReader
 from docx import Document
 from fpdf import FPDF
-import io
 import plotly.graph_objects as go
 import yfinance as yf
 from youtube_transcript_api import YouTubeTranscriptApi
@@ -52,7 +52,7 @@ st.markdown("""
         color: #ECEBE8 !important;
     }
 
-    h1, h2, h3 {
+    h1, h2, h3, h4 {
         font-family: 'Newsreader', Georgia, serif;
         color: #FBFBFA !important;
         font-weight: 500;
@@ -64,18 +64,25 @@ st.markdown("""
     }
 
     .claude-card {
-        background: #1F1E1B;
-        border: 1px solid #2E2D29;
+        background: #1B1A17;
+        border: 1px solid #2B2A27;
         border-radius: 12px;
         padding: 20px;
         margin-bottom: 16px;
         color: #ECEBE8;
     }
 
-    .claude-accent {
-        color: #D97757;
-        font-weight: 600;
+    .swot-box {
+        background: #1F1E1B;
+        border-radius: 10px;
+        padding: 16px;
+        margin-bottom: 12px;
+        min-height: 200px;
     }
+    .swot-s { border-left: 4px solid #26A69A; }
+    .swot-w { border-left: 4px solid #EF5350; }
+    .swot-o { border-left: 4px solid #D97757; }
+    .swot-t { border-left: 4px solid #AB47BC; }
 
     [data-testid="stChatMessage"] {
         background-color: #1B1A17 !important;
@@ -190,7 +197,7 @@ def call_groq(messages, key, model=GROQ_MODEL, reasoning_effort="medium", temp=1
         "messages": messages,
         "temperature": temp,
         "top_p": 1,
-        "max_completion_tokens": 2048,
+        "max_completion_tokens": 2500,
     }
     if "gpt-oss-120b" in model:
         kwargs["reasoning_effort"] = reasoning_effort
@@ -252,7 +259,6 @@ def api_call(action, payload=None):
         return {"status": "error", "message": str(e)}
 
 def extract_and_schedule_reminder(user_text):
-    """Usa l'AI per rilevare se l'utente vuole un promemoria e ne estrae orario e messaggio."""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     prompt = f"""Sei un assistente orario. La data e ora attuale sul PC dell'utente è: {now_str}.
 L'utente ha scritto: "{user_text}".
@@ -302,7 +308,7 @@ def create_docx(title, text):
     return bio.getvalue()
 
 # ---------------------------------------------------------
-# SIDEBAR: STATO, TEST TELEGRAM E IMPOSTAZIONI
+# SIDEBAR
 # ---------------------------------------------------------
 with st.sidebar:
     st.markdown("### ⚡ Workstation AI")
@@ -318,28 +324,23 @@ with st.sidebar:
     )
 
     st.markdown("---")
-    st.markdown("#### 🔔 Test Telegram & Promemoria")
-    
-    # Test diretto istantaneo Telegram
+    st.markdown("#### 🔔 Promemoria Telegram")
     if st.button("🧪 Invia Test Telegram Ora", type="primary"):
-        with st.spinner("Invio messaggio di test in corso..."):
+        with st.spinner("Invio messaggio di test..."):
             now_test = (datetime.now() - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:00")
-            res = api_call("create", {"due_at": now_test, "message": "TEST ISTANTANEO TELEGRAM: Funziona perfettamente!"})
+            res = api_call("create", {"due_at": now_test, "message": "TEST TELEGRAM PC: Funziona perfettamente!"})
             if res.get("status") in ["ok", "created"]:
-                st.success("Riga inserita nel foglio con successo! Attendi 60 secondi che lo script la invii a Telegram Desktop.")
+                st.success("Test inviato al foglio! Attendi 60s per la notifica Telegram.")
             else:
-                st.error(f"Errore di connessione: {res.get('message', 'Controllare URL')}")
+                st.error(f"Errore: {res.get('message', 'Errore')}")
 
-    # Lista Promemoria Attivi
     with st.expander("Promemoria Attivi nel Foglio"):
-        if st.button("🔄 Ricarica Promemoria"):
-            pass
         rem_res = api_call("list")
         if rem_res.get("status") == "ok" and rem_res.get("reminders"):
             for rem in rem_res["reminders"]:
                 col_r1, col_r2 = st.columns([3, 1])
                 with col_r1:
-                    st.markdown(f"**{rem['due_at']}**\n{rem['message']}")
+                    st.caption(f"**{rem['due_at']}**\n{rem['message']}")
                 with col_r2:
                     if st.button("❌", key=f"del_rem_{rem['id']}"):
                         api_call("delete", {"id": rem['id']})
@@ -347,10 +348,9 @@ with st.sidebar:
         else:
             st.caption("Nessun promemoria in attesa.")
 
-    # Memoria a Lungo Termine
     st.markdown("---")
-    st.markdown("#### 🧠 Memoria AI")
-    with st.expander("Note Permanenti Salvate"):
+    st.markdown("#### 🧠 Memoria a Lungo Termine")
+    with st.expander("Note Permanenti"):
         mem_data = api_call("get_memories")
         if mem_data.get("status") == "ok" and mem_data.get("memories"):
             for m in mem_data["memories"]:
@@ -362,13 +362,14 @@ with st.sidebar:
                         api_call("delete_memory", {"id": m['id']})
                         st.rerun()
         else:
-            st.caption("Nessuna nota permanente presente.")
+            st.caption("Nessuna nota registrata.")
 
 # ---------------------------------------------------------
-# TABS PRINCIPALI WORKSTATION
+# TABS PRINCIPALI
 # ---------------------------------------------------------
 tabs = st.tabs([
     "💬 Chat Assistente",
+    "🎯 Competitor Radar & SWOT",
     "📈 Mercati Live",
     "📄 Analisi File & Report",
     "🎥 Video Intelligence",
@@ -377,7 +378,7 @@ tabs = st.tabs([
 ])
 
 # ---------------------------------------------------------
-# TAB 1: CHAT CON RILEVATORE PROMEMORIA
+# TAB 1: CHAT ASSISTENTE
 # ---------------------------------------------------------
 with tabs[0]:
     if "messages" not in st.session_state:
@@ -392,34 +393,32 @@ with tabs[0]:
             if msg.get("engine"):
                 st.caption(f"⚡ Generato con: {msg['engine']}")
 
-    if user_prompt := st.chat_input("Scrivi qui... (es. 'Ricordami tra 5 minuti di spegnere il forno')"):
+    if user_prompt := st.chat_input("Scrivi un messaggio... (es. 'Ricordami tra 10 minuti di inviare la mail')"):
         st.session_state.messages.append({"role": "user", "content": user_prompt})
         with st.chat_message("user"):
             st.markdown(user_prompt)
 
-        # 1. Controllo Promemoria Automatico
         with st.spinner("Controllo promemoria..."):
             is_rem, due_at, msg_text, api_res = extract_and_schedule_reminder(user_prompt)
 
         if is_rem and api_res and api_res.get("status") in ["ok", "created"]:
-            reply_text = f"✅ **Promemoria registrato sul tuo foglio Google con successo!**\n\n- ⏰ **Scadenza:** `{due_at}`\n- 📝 **Messaggio:** *{msg_text}*\n\nRiceverai una notifica su **Telegram Desktop** non appena scatterà l'orario."
+            reply_text = f"✅ **Promemoria impostato sul foglio Google!**\n\n- ⏰ **Orario:** `{due_at}`\n- 📝 **Testo:** *{msg_text}*\n\nRiceverai una notifica su **Telegram Desktop** non appena scatterà l'ora."
             with st.chat_message("assistant"):
                 st.markdown(reply_text)
             st.session_state.messages.append({"role": "assistant", "content": reply_text, "engine": "Sistema Promemoria"})
         else:
-            # Recupero contesto di memoria a lungo termine
             long_term_ctx = ""
             mem_data = api_call("get_memories")
             if mem_data.get("status") == "ok" and mem_data.get("memories"):
                 m_list = [f"- {m['content']}" for m in mem_data["memories"][-6:]]
                 long_term_ctx = "\n\nMEMORIA PERMANENTE UTENTE:\n" + "\n".join(m_list)
 
-            history = [{"role": "system", "content": "Sei un assistente personale di alto livello per PC. Fornisci risposte analitiche, precise e professionali." + long_term_ctx}]
+            history = [{"role": "system", "content": "Sei un assistente per PC analitico, conciso e professionale." + long_term_ctx}]
             for m in st.session_state.messages[-10:]:
                 history.append({"role": m["role"], "content": m["content"]})
 
             with st.chat_message("assistant"):
-                with st.spinner("Elaborazione in corso..."):
+                with st.spinner("Elaborazione risposta..."):
                     reply, thinking, engine_used = call_llm(
                         history,
                         preferred_engine=engine_choice,
@@ -439,25 +438,118 @@ with tabs[0]:
             })
 
 # ---------------------------------------------------------
-# TAB 2: MERCATI LIVE & DATI FINANZIARI
+# TAB 2: COMPETITOR RADAR & SWOT ANALYSIS (POTENZIAMENTO 18)
 # ---------------------------------------------------------
 with tabs[1]:
+    st.markdown("### 🎯 Competitor Radar & Analisi Strategica di Mercato")
+    st.caption("Conduci un'indagine comparativa approfondita con Web Scraping in tempo reale e Matrice SWOT.")
+
+    col_c1, col_c2, col_c3 = st.columns([2, 2, 2])
+    with col_c1:
+        player_a = st.text_input("Player / Azienda A (es. Notion):", value="Notion").strip()
+    with col_c2:
+        player_b = st.text_input("Competitor / Azienda B (es. Obsidian):", value="Obsidian").strip()
+    with col_c3:
+        market_focus = st.text_input("Settore / Mercato (Opzionale):", value="Software gestione note e produttività").strip()
+
+    if st.button("🚀 Avvia Indagine Competitor Radar", type="primary"):
+        if not player_a or not player_b:
+            st.warning("Inserisci entrambi i nomi per eseguire l'analisi comparativa.")
+        else:
+            with st.status("Analisi competitiva in corso...", expanded=True) as status:
+                st.write(f"🔍 Scansione Web per {player_a} e {player_b}...")
+                search_queries = [
+                    f"{player_a} vs {player_b} comparison features pricing",
+                    f"{player_a} reviews complaints pros cons",
+                    f"{player_b} reviews complaints pros cons"
+                ]
+                
+                gathered_intel = ""
+                with DDGS() as ddgs:
+                    for q in search_queries:
+                        try:
+                            results = list(ddgs.text(q, max_results=3))
+                            for r in results:
+                                gathered_intel += f"\n- {r['title']}: {r['body']}"
+                        except Exception:
+                            pass
+
+                st.write("🧠 Elaborazione dati con Groq 120B / Gemini (SWOT & Gap Analysis)...")
+                swot_prompt = f"""Sei un consulente di strategia aziendale e posizionamento di mercato senior.
+Dobbiamo effettuare un'analisi competitiva rigorosa tra due player:
+- Player A: {player_a}
+- Player B (Competitor): {player_b}
+- Settore di riferimento: {market_focus}
+
+Dati raccolti dal Web in tempo reale:
+{gathered_intel[:8000]}
+
+Redigi un'indagine formale e dettagliata divisa esattamente in questi punti:
+1. **Sintesi del Posizionamento**: chi sono i due player, chi è il loro target ideale e qual è il modello di business/prezzo.
+2. **Tabella Comparativa**: con colonne [Dimensione, {player_a}, {player_b}] per Feature chiave, Prezzo, Facilità d'uso, Punti critici.
+3. **Matrice SWOT di {player_a}**:
+   - Punti di Forza (Strengths)
+   - Debolezze (Weaknesses)
+   - Opportunità di Mercato (Opportunities)
+   - Minacce della Concorrenza (Threats)
+4. **Matrice SWOT di {player_b}**:
+   - Punti di Forza (Strengths)
+   - Debolezze (Weaknesses)
+   - Opportunità di Mercato (Opportunities)
+   - Minacce della Concorrenza (Threats)
+5. **Strategic Gap Analysis & Verdetto Operativo**: dove {player_a} vince nettamente, dove perde, e quale mossa strategica dovrebbe attuare per conquistare quote di mercato.
+
+Usa uno stile asciutto, rigoroso, chiaro ed estremamente professionale."""
+
+                swot_report, thinking, eng = call_llm(
+                    [{"role": "user", "content": swot_prompt}],
+                    preferred_engine=engine_choice,
+                    reasoning_effort=reasoning_mode
+                )
+                status.update(label="Analisi completata con successo!", state="complete")
+
+            # Visualizzazione Report
+            st.markdown(f"<div class='claude-card'>{swot_report}</div>", unsafe_allow_html=True)
+
+            # Download Dossier
+            col_d1, col_d2 = st.columns(2)
+            with col_d1:
+                pdf_data = create_pdf(f"Competitor Radar: {player_a} vs {player_b}", swot_report)
+                st.download_button(
+                    "📥 Scarica Dossier SWOT (PDF)",
+                    data=pdf_data,
+                    file_name=f"SWOT_{player_a}_vs_{player_b}.pdf",
+                    mime="application/pdf"
+                )
+            with col_d2:
+                docx_data = create_docx(f"Competitor Radar: {player_a} vs {player_b}", swot_report)
+                st.download_button(
+                    "📥 Scarica Dossier SWOT (Word DOCX)",
+                    data=docx_data,
+                    file_name=f"SWOT_{player_a}_vs_{player_b}.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                )
+
+# ---------------------------------------------------------
+# TAB 3: MERCATI LIVE & DATI FINANZIARI
+# ---------------------------------------------------------
+with tabs[2]:
     st.markdown("### 📈 Live Financial Canvas & Analisi Quantitativa")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 1])
     with col_t1:
-        ticker = st.text_input("Simbolo Ticker (es. AAPL, NVDA, TSLA, BTC-USD, EURUSD=X):", value="NVDA").upper().strip()
+        ticker = st.text_input("Simbolo Ticker (es. NVDA, AAPL, BTC-USD):", value="NVDA").upper().strip()
     with col_t2:
-        period = st.selectbox("Periodo Storico:", ["1mo", "3mo", "6mo", "1y", "2y", "5y"], index=2)
+        period = st.selectbox("Periodo:", ["1mo", "3mo", "6mo", "1y", "2y", "5y"], index=2)
     with col_t3:
         interval = st.selectbox("Intervallo Candele:", ["1d", "1wk", "1h"], index=0)
 
     if st.button("📊 Analizza Asset Finanziario", type="primary"):
-        with st.spinner("Scaricamento dati di borsa in corso..."):
+        with st.spinner("Scaricamento dati in corso..."):
             try:
                 stock = yf.Ticker(ticker)
                 df = stock.history(period=period, interval=interval)
                 if df.empty:
-                    st.error("Nessun dato trovato per il simbolo indicato.")
+                    st.error("Nessun dato per il ticker specificato.")
                 else:
                     df['SMA20'] = df['Close'].rolling(window=20).mean()
                     df['SMA50'] = df['Close'].rolling(window=50).mean()
@@ -488,20 +580,20 @@ with tabs[1]:
                     )
                     st.plotly_chart(fig, use_container_width=True)
 
-                    data_summary = f"Ticker: {ticker}\nPrezzo Recente: {last_price:.2f}\nVariazione: {delta_pct:.2f}%\nSMA20: {df['SMA20'].iloc[-1]:.2f}\nSMA50: {df['SMA50'].iloc[-1]:.2f}\nMax: {df['High'].max():.2f}\nMin: {df['Low'].min():.2f}"
-                    llm_report_prompt = f"Analizza questi dati quantitativi e fornisci un'analisi tecnica di supporto, resistenza, trend e momentum:\n{data_summary}"
-                    with st.spinner("Generazione Report Tecnico AI..."):
+                    data_summary = f"Ticker: {ticker}\nPrezzo: {last_price:.2f}\nVariazione: {delta_pct:.2f}%\nSMA20: {df['SMA20'].iloc[-1]:.2f}\nSMA50: {df['SMA50'].iloc[-1]:.2f}"
+                    llm_report_prompt = f"Analizza questi dati finanziari e fornisci un report tecnico di trend e momentum:\n{data_summary}"
+                    with st.spinner("Generazione Report AI..."):
                         rep_text, _, used_eng = call_llm([{"role": "user", "content": llm_report_prompt}], preferred_engine=engine_choice)
                         st.markdown(f"<div class='claude-card'><h4>Analisi Tecnica - {ticker}</h4>{rep_text}</div>", unsafe_allow_html=True)
             except Exception as e:
-                st.error(f"Errore durante l'elaborazione dei dati di mercato: {e}")
+                st.error(f"Errore dati di mercato: {e}")
 
 # ---------------------------------------------------------
-# TAB 3: ANALISI FILE & REPORT MAKER
+# TAB 4: ANALISI FILE & REPORT
 # ---------------------------------------------------------
-with tabs[2]:
-    st.markdown("### 📄 File Reader & Generatore di Documenti")
-    uploaded_file = st.file_uploader("Trascina o carica PDF, Word (.docx), Excel/CSV o Immagini", type=["pdf", "docx", "csv", "xlsx", "png", "jpg", "jpeg"])
+with tabs[3]:
+    st.markdown("### 📄 Analisi File & Document Generator")
+    uploaded_file = st.file_uploader("Carica PDF, Word (.docx), Excel/CSV o Immagine", type=["pdf", "docx", "csv", "xlsx", "png", "jpg", "jpeg"])
     
     if uploaded_file is not None:
         extracted_text = ""
@@ -524,7 +616,7 @@ with tabs[2]:
             is_image = True
             st.image(uploaded_file, caption="Immagine caricata", use_container_width=True)
 
-        user_query_file = st.text_area("Cosa vuoi che l'AI faccia con questo documento?", value="Fai un'analisi approfondita, sintetizza i punti chiave ed evidenzia conclusioni o criticità.")
+        user_query_file = st.text_area("Cosa vuoi che l'AI faccia con questo file?", value="Fai un'analisi approfondita, sintetizza i punti chiave ed evidenzia conclusioni o criticità.")
 
         if st.button("🚀 Elabora Documento", type="primary"):
             with st.spinner("Analisi in corso..."):
@@ -540,14 +632,13 @@ with tabs[2]:
                     try:
                         rep_res = call_gemini(gemini_contents, gemini_list[0])
                     except Exception as e:
-                        rep_res = f"Errore analisi Vision: {e}"
+                        rep_res = f"Errore Vision: {e}"
                 else:
                     file_prompt = f"DOCUMENTO:\n{extracted_text[:12000]}\n\nISTRUZIONI: {user_query_file}"
                     rep_res, _, _ = call_llm([{"role": "user", "content": file_prompt}], preferred_engine=engine_choice)
 
                 st.markdown(f"<div class='claude-card'><h4>Esito Analisi</h4>{rep_res}</div>", unsafe_allow_html=True)
                 
-                # Download Report
                 col_d1, col_d2 = st.columns(2)
                 with col_d1:
                     pdf_data = create_pdf(f"Report: {fname}", rep_res)
@@ -557,15 +648,15 @@ with tabs[2]:
                     st.download_button("📥 Scarica Report DOCX", data=docx_data, file_name=f"Report_{fname}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 # ---------------------------------------------------------
-# TAB 4: VIDEO INTELLIGENCE (YOUTUBE)
+# TAB 5: VIDEO INTELLIGENCE
 # ---------------------------------------------------------
-with tabs[3]:
-    st.markdown("### 🎥 YouTube Intelligence & Mappatura Contenuti")
-    yt_url = st.text_input("Incolla link YouTube (es. https://www.youtube.com/watch?v=...):")
+with tabs[4]:
+    st.markdown("### 🎥 YouTube Intelligence & Trascrizione")
+    yt_url = st.text_input("Incolla link YouTube:")
 
-    if st.button("🔍 Estrai e Analizza Video", type="primary"):
+    if st.button("🔍 Analizza Video", type="primary"):
         if not yt_url:
-            st.warning("Inserisci prima un URL di YouTube.")
+            st.warning("Inserisci prima un link YouTube.")
         else:
             video_id = None
             if "v=" in yt_url:
@@ -576,27 +667,27 @@ with tabs[3]:
             if not video_id:
                 st.error("Formato URL non valido.")
             else:
-                with st.spinner("Scaricamento trascrizione ufficiale..."):
+                with st.spinner("Scaricamento trascrizione..."):
                     try:
                         transcripts = YouTubeTranscriptApi.get_transcript(video_id, languages=['it', 'en'])
                         full_txt = " ".join([t['text'] for t in transcripts])
-                        st.success(f"Trascrizione estratta con successo! Lunghezza: {len(full_txt.split())} parole.")
+                        st.success(f"Trascrizione estratta: {len(full_txt.split())} parole.")
 
-                        yt_prompt = f"Analizza questa trascrizione di un video YouTube ed estrai: 1) Sintesi esecutiva, 2) Capitoli con timestamp e argomenti chiave, 3) Punti essenziali e conclusioni:\n\n{full_txt[:12000]}"
+                        yt_prompt = f"Analizza questa trascrizione di un video ed estrai: 1) Sintesi esecutiva, 2) Punti chiave e capitoli, 3) Conclusioni pratiche:\n\n{full_txt[:12000]}"
                         rep_yt, _, _ = call_llm([{"role": "user", "content": yt_prompt}], preferred_engine=engine_choice)
                         st.markdown(f"<div class='claude-card'>{rep_yt}</div>", unsafe_allow_html=True)
                     except Exception as e:
-                        st.error(f"Impossibile scaricare i sottotitoli per questo video (potrebbero essere disattivati): {e}")
+                        st.error(f"Impossibile scaricare i sottotitoli: {e}")
 
 # ---------------------------------------------------------
-# TAB 5: WEB SEARCH & DOSSIER
+# TAB 6: WEB SEARCH & DOSSIER
 # ---------------------------------------------------------
-with tabs[4]:
-    st.markdown("### 🌐 Web Search & Sintesi Articoli Completi")
+with tabs[5]:
+    st.markdown("### 🌐 Web Search & Dossier Sintetico")
     search_query = st.text_input("Cosa vuoi cercare sul Web?", value="Ultime novità intelligenza artificiale 2025")
     
     if st.button("🌍 Avvia Ricerca Web", type="primary"):
-        with st.spinner("Scansione fonti Web in corso..."):
+        with st.spinner("Scansione fonti Web..."):
             try:
                 with DDGS() as ddgs:
                     results = list(ddgs.text(search_query, max_results=5))
@@ -612,33 +703,30 @@ with tabs[4]:
                     rep_dossier, _, _ = call_llm([{"role": "user", "content": dossier_prompt}], preferred_engine=engine_choice)
                     st.markdown(f"<div class='claude-card'><h4>Dossier di Ricerca</h4>{rep_dossier}</div>", unsafe_allow_html=True)
             except Exception as e:
-                st.error(f"Errore durante la ricerca: {e}")
+                st.error(f"Errore ricerca: {e}")
 
 # ---------------------------------------------------------
-# TAB 6: TEAM MULTI-AGENTE
+# TAB 7: TEAM MULTI-AGENTE
 # ---------------------------------------------------------
-with tabs[5]:
+with tabs[6]:
     st.markdown("### 👥 Team Collaborativo Multi-Agente")
-    mission = st.text_area("Assegna una missione al Team AI:", value="Crea una strategia operativa per investire nella transizione energetica per i prossimi 3 anni.")
+    mission = st.text_area("Missione del Team AI:", value="Crea una strategia operativa per investire nella transizione energetica per i prossimi 3 anni.")
 
     if st.button("🚀 Avvia Missione del Team", type="primary"):
         with st.status("Team Multi-Agente al lavoro...") as status:
-            # Agente 1: Gemini Reporter
             status.update(label="Agente 1: Raccolta Dati & Reporter (Gemini)...")
-            rep_p = f"Sei l'Agente Reporter. Raccogli e sintetizza tutti i dati essenziali, fatti storici e variabili sulla missione: '{mission}'."
+            rep_p = f"Sei il Reporter. Raccogli e sintetizza dati essenziali su: '{mission}'."
             reporter_out, _, _ = call_llm([{"role": "user", "content": rep_p}], preferred_engine="Google Gemini")
             st.markdown(f"<div class='claude-card'><strong>Agente 1 (Reporter):</strong>\n{reporter_out}</div>", unsafe_allow_html=True)
 
-            # Agente 2: Groq 120B Analyst
-            status.update(label="Agente 2: Analisi Critica & Strategia (Groq 120B Reasoning)...")
-            ana_p = f"Sei l'Agente Analista Senior con Groq 120B. Prendi il report del Reporter e fai una rigorosa analisi logica di rischi, vantaggi e piano operativo:\n\n{reporter_out}"
+            status.update(label="Agente 2: Analisi Critica (Groq 120B Reasoning)...")
+            ana_p = f"Sei l'Analista Senior con Groq 120B. Fai un'analisi logica di rischi e vantaggi su:\n\n{reporter_out}"
             analyst_out, _, _ = call_llm([{"role": "user", "content": ana_p}], preferred_engine="Groq (gpt-oss-120b)", reasoning_effort="high")
             st.markdown(f"<div class='claude-card'><strong>Agente 2 (Analista):</strong>\n{analyst_out}</div>", unsafe_allow_html=True)
 
-            # Agente 3: Reviewer
-            status.update(label="Agente 3: Revisione Finale & Sintesi Esecutiva...")
-            rev_p = f"Sei l'Agente Revisore. Rivedi l'intero lavoro ed estrai un Piano Esecutivo in 5 punti chiari:\n\n{analyst_out}"
+            status.update(label="Agente 3: Sintesi Esecutiva...")
+            rev_p = f"Sei il Revisore. Sintetizza il piano in 5 punti chiari ed eseguibili:\n\n{analyst_out}"
             final_out, _, _ = call_llm([{"role": "user", "content": rev_p}], preferred_engine="Auto")
-            st.markdown(f"<div class='claude-card'><strong>Agente 3 (Piano Esecutivo Finale):</strong>\n{final_out}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div class='claude-card'><strong>Agente 3 (Piano Esecutivo):</strong>\n{final_out}</div>", unsafe_allow_html=True)
 
-            status.update(label="Missione completata con successo!", state="complete")
+            status.update(label="Missione completata!", state="complete")
