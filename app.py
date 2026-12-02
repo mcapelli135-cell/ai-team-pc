@@ -11,6 +11,7 @@ import pandas as pd
 from datetime import datetime, timedelta
 import dateparser
 import streamlit as st
+import streamlit.components.v1 as components
 from groq import Groq
 from bs4 import BeautifulSoup
 from duckduckgo_search import DDGS
@@ -314,11 +315,73 @@ def create_docx(title, text):
     return bio.getvalue()
 
 # ---------------------------------------------------------
+# RENDERIZZATORE MERMAID.JS SCURO
+# ---------------------------------------------------------
+def render_mermaid(mermaid_code, height=520):
+    """Renderizza diagrammi Mermaid.js ad alta definizione integrati nel tema scuro Claude."""
+    clean_code = re.sub(r"^```mermaid\s*", "", mermaid_code, flags=re.MULTILINE)
+    clean_code = re.sub(r"^```\s*$", "", clean_code, flags=re.MULTILINE).strip()
+    
+    html_code = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <style>
+            body {{
+                background-color: #141413;
+                margin: 0;
+                padding: 10px;
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                font-family: 'Inter', sans-serif;
+            }}
+            .mermaid-container {{
+                background-color: #1B1A17;
+                border: 1px solid #2B2A27;
+                border-radius: 12px;
+                padding: 24px;
+                width: 100%;
+                box-sizing: border-box;
+                overflow-x: auto;
+                display: flex;
+                justify-content: center;
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="mermaid-container">
+            <pre class="mermaid">
+{clean_code}
+            </pre>
+        </div>
+        <script type="module">
+            import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+            mermaid.initialize({{
+                startOnLoad: true,
+                theme: 'dark',
+                themeVariables: {{
+                    darkMode: true,
+                    background: '#1B1A17',
+                    primaryColor: '#2A2925',
+                    primaryTextColor: '#ECEBE8',
+                    primaryBorderColor: '#D97757',
+                    lineColor: '#ECEBE8',
+                    secondaryColor: '#201F1C',
+                    tertiaryColor: '#141413'
+                }}
+            }});
+        </script>
+    </body>
+    </html>
+    """
+    components.html(html_code, height=height, scrolling=True)
+
+# ---------------------------------------------------------
 # ESECUZIONE LIVE CODICE PYTHON (CODE INTERPRETER)
 # ---------------------------------------------------------
 def execute_python_code(code_str, dataset_df=None):
-    """Esegue codice Python in ambiente controllato catturando stdout, stderr e figure Matplotlib."""
-    # Imposta tema scuro Claude per matplotlib
     plt.style.use('dark_background')
     plt.rcParams['figure.facecolor'] = '#1B1A17'
     plt.rcParams['axes.facecolor'] = '#141413'
@@ -336,45 +399,28 @@ def execute_python_code(code_str, dataset_df=None):
     sys.stderr = redirected_error
 
     exec_globals = {
-        "np": np,
-        "pd": pd,
-        "plt": plt,
-        "sns": sns,
-        "px": px,
-        "go": go,
-        "datetime": datetime,
-        "timedelta": timedelta,
-        "df": dataset_df
+        "np": np, "pd": pd, "plt": plt, "sns": sns,
+        "px": px, "go": go, "datetime": datetime,
+        "timedelta": timedelta, "df": dataset_df
     }
 
     figs = []
     error_msg = None
 
     try:
-        # Pulisce eventuali figure precedenti
         plt.close('all')
-        
-        # Pulizia stringa da eventuali tag markdown
         clean_code = re.sub(r"^```python\s*", "", code_str, flags=re.MULTILINE)
         clean_code = re.sub(r"^```\s*$", "", clean_code, flags=re.MULTILINE)
-
         exec(clean_code, exec_globals)
-
-        # Recupera tutte le figure aperte da matplotlib
-        fig_nums = plt.get_fignums()
-        for i in fig_nums:
+        for i in plt.get_fignums():
             figs.append(plt.figure(i))
-
-    except Exception as e:
+    except Exception:
         error_msg = traceback.format_exc()
     finally:
         sys.stdout = old_stdout
         sys.stderr = old_stderr
 
-    stdout_text = redirected_output.getvalue()
-    stderr_text = redirected_error.getvalue()
-
-    return stdout_text, stderr_text, figs, error_msg
+    return redirected_output.getvalue(), redirected_error.getvalue(), figs, error_msg
 
 # ---------------------------------------------------------
 # SIDEBAR
@@ -438,6 +484,7 @@ with st.sidebar:
 # ---------------------------------------------------------
 tabs = st.tabs([
     "💬 Chat Assistente",
+    "📊 Diagrammi & Mappe",
     "💻 Python Data Studio",
     "🎯 Competitor Radar & SWOT",
     "📈 Mercati Live",
@@ -463,7 +510,7 @@ with tabs[0]:
             if msg.get("engine"):
                 st.caption(f"⚡ Generato con: {msg['engine']}")
 
-    if user_prompt := st.chat_input("Scrivi un messaggio... (es. 'Ricordami tra 10 minuti di spegnere il forno')"):
+    if user_prompt := st.chat_input("Scrivi un messaggio... (es. 'Ricordami tra 10 minuti di inviare la mail')"):
         st.session_state.messages.append({"role": "user", "content": user_prompt})
         with st.chat_message("user"):
             st.markdown(user_prompt)
@@ -508,13 +555,102 @@ with tabs[0]:
             })
 
 # ---------------------------------------------------------
-# TAB 2: CODE INTERPRETER & PYTHON DATA STUDIO (POTENZIAMENTO 1)
+# TAB 2: DIAGRAMMI & MAPPE MENTALI MERMAID (POTENZIAMENTO 2)
 # ---------------------------------------------------------
 with tabs[1]:
+    st.markdown("### 📊 Generatore di Diagrammi & Mappe Concettuali (Mermaid.js)")
+    st.caption("Crea mappe mentali, diagrammi di flusso, architetture di sistema e cronoprogrammi renderizzati live in alta definizione.")
+
+    diag_type = st.selectbox(
+        "Tipologia di Diagramma desiderata:",
+        [
+            "🧠 Mappa Mentale Concettuale (Mindmap)",
+            "🔄 Diagramma di Flusso Decisionale (Flowchart)",
+            "🏛️ Architettura Software & Database (System Design)",
+            "📅 Cronoprogramma di Progetto (Gantt)",
+            "⚡ Diagramma di Sequenza (Processo passo-passo)"
+        ]
+    )
+
+    diag_prompt_user = st.text_area(
+        "Descrivi cosa vuoi schematizzare:",
+        value="Crea una mappa concettuale completa sui rami dell'Intelligenza Artificiale (Machine Learning, Deep Learning, NLP, Computer Vision e AI Generativa)",
+        height=90
+    )
+
+    if "current_mermaid_code" not in st.session_state:
+        st.session_state.current_mermaid_code = """mindmap
+  root((Intelligenza Artificiale))
+    Machine Learning
+      Supervisionato
+      Non Supervisionato
+      Reinforcement
+    Deep Learning
+      Reti Neurali
+      Transformer
+    Generative AI
+      LLM (Groq, Gemini)
+      Modelli Diffusione (Immagini)
+    Vision & NLP
+      Computer Vision
+      Speech-to-Text"""
+
+    col_btn1, col_btn2 = st.columns([2, 1])
+    with col_btn1:
+        if st.button("🚀 Genera Diagramma con AI", type="primary"):
+            with st.spinner("L'AI sta sintetizzando la logica e strutturando il diagramma..."):
+                type_hints = {
+                    "🧠 Mappa Mentale Concettuale (Mindmap)": "Usa la sintassi 'mindmap'. La radice usa root((Nome)), i nodi figli sono indentati.",
+                    "🔄 Diagramma di Flusso Decisionale (Flowchart)": "Usa la sintassi 'flowchart TD' o 'flowchart LR' con frecce --> e condizioni nei rombi {condizione}.",
+                    "🏛️ Architettura Software & Database (System Design)": "Usa la sintassi 'graph TD' o 'flowchart LR' raggruppando componenti con subgraph.",
+                    "📅 Cronoprogramma di Progetto (Gantt)": "Usa la sintassi 'gantt' con dateFormat YYYY-MM-DD, section e task.",
+                    "⚡ Diagramma di Sequenza (Processo passo-passo)": "Usa la sintassi 'sequenceDiagram' con participant e frecce ->>."
+                }
+                hint = type_hints.get(diag_type, "Usa la sintassi Mermaid più appropriata.")
+
+                mermaid_sys_prompt = f"""Sei un Senior Software Architect ed esperto visivo di Mermaid.js.
+L'utente vuole schematizzare: "{diag_prompt_user}".
+Tipologia richiesta: {diag_type}.
+Linee guida tecniche: {hint}
+
+Regole ferree:
+1. Rispondi ESCLUSIVAMENTE con il blocco di codice Mermaid valido.
+2. Inizia direttamente con la dichiarazione (es: 'mindmap', 'flowchart TD', 'sequenceDiagram', 'gantt').
+3. NON inserire testo introduttivo, conclusioni o commenti.
+4. Evita caratteri speciali che rompono la sintassi Mermaid nelle etichette dei nodi (non usare virgolette all'interno delle parentesi o parentesi nidificate)."""
+
+                raw_mermaid, _, _ = call_llm([{"role": "user", "content": mermaid_sys_prompt}], preferred_engine=engine_choice, temp=0.2)
+                clean_m = re.sub(r"^```mermaid\s*", "", raw_mermaid, flags=re.MULTILINE)
+                clean_m = re.sub(r"^```\s*$", "", clean_m, flags=re.MULTILINE).strip()
+                st.session_state.current_mermaid_code = clean_m
+
+    # Renderizzazione Diagramma Live
+    st.markdown("#### Anteprima Visiva:")
+    render_mermaid(st.session_state.current_mermaid_code, height=520)
+
+    # Editor e Download
+    with st.expander("🛠️ Modifica Codice Mermaid o Esporta (.mmd)", expanded=False):
+        edited_code = st.text_area("Codice Sorgente Mermaid:", value=st.session_state.current_mermaid_code, height=180)
+        col_ed1, col_ed2 = st.columns(2)
+        with col_ed1:
+            if st.button("🔄 Applica Modifiche Live"):
+                st.session_state.current_mermaid_code = edited_code
+                st.rerun()
+        with col_ed2:
+            st.download_button(
+                "📥 Scarica Codice Diagramma (.mmd)",
+                data=st.session_state.current_mermaid_code,
+                file_name="diagramma_mermaid.mmd",
+                mime="text/plain"
+            )
+
+# ---------------------------------------------------------
+# TAB 3: CODE INTERPRETER & PYTHON DATA STUDIO (POTENZIAMENTO 1)
+# ---------------------------------------------------------
+with tabs[2]:
     st.markdown("### 💻 Python Data Studio & Code Interpreter Live")
     st.caption("Esegui calcoli complessi, simulazioni statistiche e genera grafici interattivi eseguendo vero codice Python nel browser.")
 
-    # Opzioni Dataset
     col_u1, col_u2 = st.columns([2, 1])
     with col_u1:
         data_file = st.file_uploader("Carica Dataset (CSV o Excel) [Opzionale]:", type=["csv", "xlsx"])
@@ -525,7 +661,6 @@ with tabs[1]:
 
     loaded_df = None
     if demo_btn:
-        # Genera dati di vendita fittizi
         np.random.seed(42)
         mesi = ["Gen", "Feb", "Mar", "Apr", "Mag", "Giu", "Lug", "Ago", "Set", "Ott", "Nov", "Dic"]
         loaded_df = pd.DataFrame({
@@ -549,7 +684,6 @@ with tabs[1]:
             st.dataframe(loaded_df.head(10), use_container_width=True)
             st.caption(f"Righe: {loaded_df.shape[0]} | Colonne: {', '.join(loaded_df.columns)}")
 
-    # Scelta Modalità
     studio_mode = st.radio("Modalità di lavoro:", ["🤖 Modalità AI (Genera ed Esegui da prompt)", "📝 Modalità Script Diretto (Scrivi codice Python)"], horizontal=True)
 
     if studio_mode == "🤖 Modalità AI (Genera ed Esegui da prompt)":
@@ -578,7 +712,6 @@ Regole:
 
                 gen_code, _, _ = call_llm([{"role": "user", "content": code_gen_prompt}], preferred_engine=engine_choice, temp=0.2)
                 
-                # Pulizia del codice
                 clean_py = re.sub(r"^```python\s*", "", gen_code, flags=re.MULTILINE)
                 clean_py = re.sub(r"^```\s*$", "", clean_py, flags=re.MULTILINE).strip()
 
@@ -638,9 +771,9 @@ else:
                         plt.close(fig)
 
 # ---------------------------------------------------------
-# TAB 3: COMPETITOR RADAR & SWOT ANALYSIS (POTENZIAMENTO 18)
+# TAB 4: COMPETITOR RADAR & SWOT ANALYSIS (POTENZIAMENTO 18)
 # ---------------------------------------------------------
-with tabs[2]:
+with tabs[3]:
     st.markdown("### 🎯 Competitor Radar & Analisi Strategica di Mercato")
     st.caption("Conduci un'indagine comparativa approfondita con Web Scraping in tempo reale e Matrice SWOT.")
 
@@ -729,9 +862,9 @@ Stile asciutto, rigoroso ed estremamente professionale."""
                 )
 
 # ---------------------------------------------------------
-# TAB 4: MERCATI LIVE & DATI FINANZIARI
+# TAB 5: MERCATI LIVE & DATI FINANZIARI
 # ---------------------------------------------------------
-with tabs[3]:
+with tabs[4]:
     st.markdown("### 📈 Live Financial Canvas & Analisi Quantitativa")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 1])
     with col_t1:
@@ -787,9 +920,9 @@ with tabs[3]:
                 st.error(f"Errore dati di mercato: {e}")
 
 # ---------------------------------------------------------
-# TAB 5: ANALISI FILE & REPORT
+# TAB 6: ANALISI FILE & REPORT
 # ---------------------------------------------------------
-with tabs[4]:
+with tabs[5]:
     st.markdown("### 📄 Analisi File & Document Generator")
     uploaded_file = st.file_uploader("Carica PDF, Word (.docx), Excel/CSV o Immagine", type=["pdf", "docx", "csv", "xlsx", "png", "jpg", "jpeg"])
     
@@ -846,9 +979,9 @@ with tabs[4]:
                     st.download_button("📥 Scarica Report DOCX", data=docx_data, file_name=f"Report_{fname}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 # ---------------------------------------------------------
-# TAB 6: VIDEO INTELLIGENCE
+# TAB 7: VIDEO INTELLIGENCE
 # ---------------------------------------------------------
-with tabs[5]:
+with tabs[6]:
     st.markdown("### 🎥 YouTube Intelligence & Trascrizione")
     yt_url = st.text_input("Incolla link YouTube:")
 
@@ -878,9 +1011,9 @@ with tabs[5]:
                         st.error(f"Impossibile scaricare i sottotitoli: {e}")
 
 # ---------------------------------------------------------
-# TAB 7: WEB SEARCH & DOSSIER
+# TAB 8: WEB SEARCH & DOSSIER
 # ---------------------------------------------------------
-with tabs[6]:
+with tabs[7]:
     st.markdown("### 🌐 Web Search & Dossier Sintetico")
     search_query = st.text_input("Cosa vuoi cercare sul Web?", value="Ultime novità intelligenza artificiale 2025")
     
@@ -904,9 +1037,9 @@ with tabs[6]:
                 st.error(f"Errore ricerca: {e}")
 
 # ---------------------------------------------------------
-# TAB 8: TEAM MULTI-AGENTE
+# TAB 9: TEAM MULTI-AGENTE
 # ---------------------------------------------------------
-with tabs[7]:
+with tabs[8]:
     st.markdown("### 👥 Team Collaborativo Multi-Agente")
     mission = st.text_area("Missione del Team AI:", value="Crea una strategia operativa per investire nella transizione energetica per i prossimi 3 anni.")
 
