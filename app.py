@@ -31,39 +31,64 @@ st.set_page_config(
 )
 
 # ==========================================================
-# STILE CLAUDE ANTHROPIC (PULITO, MINIMALE, SENZA ERRORI)
+# VERO STILE CLAUDE DARK (ANTHROPIC GRAPHITE & TERRACOTTA)
 # ==========================================================
-st.markdown("""
+CLAUDE_DARK_CSS = """
 <style>
-    /* Font e basi cromatiche Claude */
     @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
+    /* 1. Sfondo generale e tipografia */
     html, body, [class*="css"], .stApp {
         font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
-        background-color: #FBFBFA !important;
-        color: #262524 !important;
+        background-color: #141413 !important;
+        color: #ECEBE8 !important;
     }
 
-    /* Header trasparente */
     header[data-testid="stHeader"] {
         background-color: transparent !important;
     }
 
-    /* Sidebar sobria e minimale */
+    /* 2. Barra Laterale Claude Dark */
     section[data-testid="stSidebar"] {
-        background-color: #F5F4F0 !important;
-        border-right: 1px solid #EBE9E1 !important;
+        background-color: #1A1A18 !important;
+        border-right: 1px solid #282825 !important;
     }
-    section[data-testid="stSidebar"] h1, 
-    section[data-testid="stSidebar"] h2, 
+    
+    /* Risolve il bug delle scritte invisibili nei menu laterali */
+    section[data-testid="stSidebar"] label,
+    section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+    section[data-testid="stSidebar"] span,
+    section[data-testid="stSidebar"] h1,
+    section[data-testid="stSidebar"] h2,
     section[data-testid="stSidebar"] h3 {
-        color: #383633 !important;
-        font-weight: 600 !important;
-        letter-spacing: -0.01em !important;
+        color: #EDEDEB !important;
+        font-weight: 500 !important;
     }
 
-    /* Pulsante Primario Terracotta Claude */
-    button[kind="primary"], .stButton > button[data-testid="baseButton-primary"] {
+    /* 3. Campi di input, menu a tendina e slider perfettamente integrati */
+    .stTextInput input, .stTextArea textarea, [data-baseweb="select"] > div {
+        background-color: #1E1E1C !important;
+        color: #FFFFFF !important;
+        border: 1px solid #33322E !important;
+        border-radius: 8px !important;
+    }
+    .stTextInput input:focus, .stTextArea textarea:focus, [data-baseweb="select"] > div:focus-within {
+        border-color: #D97757 !important;
+        box-shadow: 0 0 0 1px #D97757 !important;
+    }
+
+    /* 4. Chat Input unificato */
+    [data-testid="stChatInput"] {
+        background-color: #1E1E1C !important;
+        border: 1px solid #33322E !important;
+        border-radius: 12px !important;
+    }
+    [data-testid="stChatInput"] textarea {
+        color: #FFFFFF !important;
+    }
+
+    /* 5. Pulsante primario Terracotta Claude */
+    .stButton > button[data-testid="baseButton-primary"] {
         background-color: #D97757 !important;
         border: 1px solid #D97757 !important;
         color: #FFFFFF !important;
@@ -71,71 +96,95 @@ st.markdown("""
         font-weight: 500 !important;
         transition: all 0.2s ease !important;
     }
-    button[kind="primary"]:hover, .stButton > button[data-testid="baseButton-primary"]:hover {
+    .stButton > button[data-testid="baseButton-primary"]:hover {
         background-color: #C15F3D !important;
         border-color: #C15F3D !important;
     }
 
-    /* Pulsanti Standard */
+    /* 6. Pulsanti secondari */
     .stButton > button {
+        background-color: #1E1E1C !important;
+        border: 1px solid #33322E !important;
+        color: #ECEBE8 !important;
         border-radius: 8px !important;
-        border: 1px solid #DCD9D0 !important;
-        background-color: #FFFFFF !important;
-        color: #383633 !important;
         font-weight: 500 !important;
-        box-shadow: none !important;
+        transition: all 0.2s ease !important;
     }
     .stButton > button:hover {
         border-color: #D97757 !important;
         color: #D97757 !important;
-        background-color: #FAF8F5 !important;
+        background-color: #242421 !important;
     }
 
-    /* Schede di Navigazione Minimali */
+    /* 7. Schede (Tabs) orizzontali minimali */
     .stTabs [data-baseweb="tab-list"] {
         gap: 16px !important;
-        border-bottom: 1px solid #E6E4DC !important;
+        border-bottom: 1px solid #282825 !important;
         background-color: transparent !important;
     }
     .stTabs [data-baseweb="tab"] {
         padding: 8px 12px !important;
         font-size: 0.90rem !important;
         font-weight: 500 !important;
-        color: #787570 !important;
+        color: #8C887E !important;
+        background-color: transparent !important;
         border-bottom: 2px solid transparent !important;
-        background: transparent !important;
     }
     .stTabs [aria-selected="true"] {
-        color: #1A1918 !important;
+        color: #ECEBE8 !important;
         font-weight: 600 !important;
         border-bottom: 2px solid #D97757 !important;
     }
 
-    /* Box di Ragionamento Stile Claude Thinking */
+    /* 8. Riquadri di espansione (Expander) */
+    .streamlit-expanderHeader {
+        background-color: #1E1E1C !important;
+        border-radius: 8px !important;
+        color: #EDEDEB !important;
+        border: 1px solid #2D2C28 !important;
+    }
+    .streamlit-expanderContent {
+        background-color: #181816 !important;
+        border-left: 1px solid #2D2C28 !important;
+        border-right: 1px solid #2D2C28 !important;
+        border-bottom: 1px solid #2D2C28 !important;
+        border-radius: 0 0 8px 8px !important;
+    }
+
+    /* 9. Box Stile 'Claude Thinking' */
     .claude-thinking {
-        background-color: #F5F4F0;
+        background-color: #1B1B19;
         border-left: 3px solid #D97757;
         padding: 12px 16px;
         margin: 10px 0 16px 0;
         border-radius: 0 8px 8px 0;
         font-size: 0.88rem;
-        color: #4A4844;
+        color: #BBB8AF;
         line-height: 1.5;
     }
 
-    /* Badge Modello */
+    /* 10. Badge Modello */
     .model-badge {
         font-family: 'JetBrains Mono', monospace;
         font-size: 0.72rem;
-        background: #EBE8DE;
-        color: #595650;
+        background: #242421;
+        color: #9E9D96;
         padding: 3px 8px;
         border-radius: 6px;
         display: inline-block;
         margin-top: 6px;
+        border: 1px solid #33322E;
+    }
+
+    /* 11. Card container con bordi puliti */
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        background-color: #1A1A18 !important;
+        border: 1px solid #2B2A27 !important;
+        border-radius: 12px !important;
     }
 </style>
-""", unsafe_allow_html=True)
+"""
+st.markdown(CLAUDE_DARK_CSS, unsafe_allow_html=True)
 
 # ==========================================================
 # GESTIONE CHIAVI E SECRETS
@@ -152,19 +201,18 @@ REMINDER_BACKEND_TOKEN = st.secrets.get("REMINDER_TOKEN", "")
 GROQ_DEFAULT_MODEL = st.secrets.get("GROQ_MODEL", "openai/gpt-oss-120b")
 GEMINI_DEFAULT_MODEL = st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash")
 
-# Protezione password opzionale
 if APP_PASSWORD:
     if "authenticated" not in st.session_state:
         st.session_state.authenticated = False
     if not st.session_state.authenticated:
-        st.markdown("### Accesso Riservato")
-        pwd_input = st.text_input("Inserisci password:", type="password")
-        if st.button("Sblocca Studio", type="primary"):
+        st.markdown("### Accesso Riservato Claude Studio")
+        pwd_input = st.text_input("Password:", type="password")
+        if st.button("Sblocca", type="primary"):
             if pwd_input == APP_PASSWORD:
                 st.session_state.authenticated = True
                 st.rerun()
             else:
-                st.error("Password non corretta.")
+                st.error("Password errata.")
         st.stop()
 
 # ==========================================================
@@ -172,7 +220,7 @@ if APP_PASSWORD:
 # ==========================================================
 def call_gas_backend(action: str, payload_extra: dict = None):
     if not REMINDER_BACKEND_URL or not REMINDER_BACKEND_TOKEN:
-        return {"ok": False, "error": "Credenziali Google Apps Script non configurate."}
+        return {"ok": False, "error": "Credenziali Google Apps Script mancanti."}
     payload = {"action": action, "token": REMINDER_BACKEND_TOKEN}
     if payload_extra:
         payload.update(payload_extra)
@@ -207,7 +255,7 @@ def build_memory_system_context():
         "\n\n==================================================\n"
         "MEMORIA A LUNGO TERMINE UTENTE (GOOGLE DRIVE):\n"
         f"{bullet_list}\n"
-        "Utilizza queste preferenze personali per personalizzare ogni ragionamento.\n"
+        "Tieni conto di queste preferenze personali in tutte le risposte future.\n"
         "==================================================\n"
     )
 
@@ -259,7 +307,7 @@ def create_pdf_report(title: str, text_content: str) -> bytes:
     pdf.set_font("Helvetica", style="I", size=9)
     pdf.set_text_color(120, 120, 120)
     now_str = datetime.datetime.now().strftime("%d/%m/%Y ore %H:%M")
-    pdf.cell(0, 6, f"Data documento: {now_str}", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, f"Data: {now_str}", new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
     pdf.set_draw_color(220, 215, 205)
     pdf.line(10, pdf.get_y(), 200, pdf.get_y())
@@ -278,7 +326,7 @@ def create_docx_report(title: str, text_content: str) -> io.BytesIO:
     now_str = datetime.datetime.now().strftime("%d/%m/%Y alle ore %H:%M")
     p_meta = doc.add_paragraph(f"Generato il: {now_str}")
     p_meta.runs[0].font.italic = True
-    doc.add_heading("Analisi Dettagliata", level=1)
+    doc.add_heading("Report Analitico", level=1)
     for p in text_content.split("\n\n"):
         if p.strip():
             doc.add_paragraph(p.strip())
@@ -290,7 +338,7 @@ def create_docx_report(title: str, text_content: str) -> io.BytesIO:
 def render_export_buttons(title: str, content: str, unique_key: str):
     if not content.strip():
         return
-    st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
     c_pdf, c_docx = st.columns(2)
     try:
         pdf_bytes = create_pdf_report(title, content)
@@ -380,19 +428,17 @@ def call_gemini_vision(b64_image, mime_type, prompt_text):
                 return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
         except Exception:
             continue
-    return "Impossibile completare la visione con Gemini (quota o chiave non disponibile)."
+    return "Impossibile analizzare l'immagine tramite Gemini."
 
 def execute_ai_query(system_instruction, user_prompt, reasoning_effort="medium", engine_pref="Ibrido (Groq + Gemini Failover)"):
     full_system_instruction = system_instruction + build_memory_system_context()
 
-    # 1. Scelta esplicita Gemini
     if "Gemini" in engine_pref and "Ibrido" not in engine_pref:
         res_gemini = call_gemini_api(user_prompt, full_system_instruction)
         if res_gemini and res_gemini["content"].strip():
             return res_gemini
         return {"content": "Errore: Connessione a Google Gemini non riuscita.", "reasoning": "", "engine": "None"}
 
-    # 2. Scelta esplicita Groq
     if "Groq" in engine_pref and "Ibrido" not in engine_pref:
         messages = [{"role": "system", "content": full_system_instruction}, {"role": "user", "content": user_prompt}]
         res_groq = call_groq_api(messages, reasoning_effort=reasoning_effort)
@@ -400,7 +446,6 @@ def execute_ai_query(system_instruction, user_prompt, reasoning_effort="medium",
             return res_groq
         return {"content": "Errore: Connessione a Groq non riuscita.", "reasoning": "", "engine": "None"}
 
-    # 3. Ibrido con Failover automatico
     messages = [{"role": "system", "content": full_system_instruction}, {"role": "user", "content": user_prompt}]
     res = call_groq_api(messages, reasoning_effort=reasoning_effort)
     if res and res["content"].strip():
@@ -408,7 +453,7 @@ def execute_ai_query(system_instruction, user_prompt, reasoning_effort="medium",
     res_gemini = call_gemini_api(user_prompt, full_system_instruction)
     if res_gemini and res_gemini["content"].strip():
         return res_gemini
-    return {"content": "Attenzione: tutte le API Groq e Gemini sono temporaneamente indisponibili.", "reasoning": "", "engine": "None"}
+    return {"content": "Attenzione: tutte le chiavi Groq e Gemini sono esaurite.", "reasoning": "", "engine": "None"}
 
 # ==========================================================
 # PARSER PER FILE E YOUTUBE
@@ -489,10 +534,10 @@ def search_web_and_news(query: str, search_mode="Web Completo", read_full_articl
     return results
 
 # ==========================================================
-# SIDEBAR PULITA & MINIMALE
+# SIDEBAR NITIDA & PROFESSIONALE
 # ==========================================================
 with st.sidebar:
-    st.markdown("### Impostazioni")
+    st.markdown("### Configurazione")
     
     engine_preference = st.selectbox(
         "Modello di Calcolo",
@@ -505,25 +550,24 @@ with st.sidebar:
     )
 
     reasoning_choice = st.select_slider(
-        "Reasoning Groq",
+        "Ragionamento Groq (Reasoning)",
         options=["low", "medium", "high"],
         value="medium"
     )
 
-    st.markdown("<hr style='border:none; border-top:1px solid #EBE9E1; margin: 16px 0;'>", unsafe_allow_html=True)
+    st.markdown("<hr style='border:none; border-top:1px solid #282825; margin: 16px 0;'>", unsafe_allow_html=True)
 
-    # Memoria Google Drive
-    with st.expander(f"Memoria Utente ({len(st.session_state.memories)})", expanded=False):
+    with st.expander(f"🧠 Memoria a Lungo Termine ({len(st.session_state.memories)})", expanded=False):
         if st.session_state.memories:
             for mem in st.session_state.memories:
                 c1, c2 = st.columns([5, 1])
-                c1.markdown(f"<div style='font-size:0.85rem;'>• {mem.get('note')}</div><div style='font-size:0.75rem; color:#8C887E;'>{mem.get('date')}</div>", unsafe_allow_html=True)
+                c1.markdown(f"<div style='font-size:0.85rem; color:#EDEDEB;'>• {mem.get('note')}</div><div style='font-size:0.75rem; color:#8C887E;'>{mem.get('date')}</div>", unsafe_allow_html=True)
                 if c2.button("✕", key=f"del_mem_{mem.get('id')}", help="Elimina"):
                     delete_long_term_memory(mem.get('id'))
                     refresh_memories()
                     st.rerun()
         else:
-            st.caption("Nessuna nota memorizzata. Di' 'Ricordati che...' in chat.")
+            st.caption("Nessuna nota permanente. Scrivi 'Ricordati che...' in chat.")
 
         new_m = st.text_input("Aggiungi ricordo manuale:", key="new_m_input")
         if st.button("Salva Ricordo", key="btn_add_mem", use_container_width=True):
@@ -532,26 +576,25 @@ with st.sidebar:
                 refresh_memories()
                 st.rerun()
 
-    # Promemoria Telegram
-    with st.expander("Promemoria Telegram", expanded=False):
+    with st.expander("⏰ Promemoria Telegram", expanded=False):
         rems = fetch_active_reminders()
         if rems:
             for r in rems:
                 c1, c2 = st.columns([4, 1])
-                c1.markdown(f"<div style='font-size:0.85rem;'><b>{r.get('message')}</b></div><div style='font-size:0.75rem; color:#8C887E;'>{r.get('due_time')}</div>", unsafe_allow_html=True)
-                if c2.button("✕", key=f"del_rem_{r.get('id')}", help="Annulla"):
+                c1.markdown(f"<div style='font-size:0.85rem; color:#EDEDEB;'><b>{r.get('message')}</b></div><div style='font-size:0.75rem; color:#8C887E;'>{r.get('due_time')}</div>", unsafe_allow_html=True)
+                if c2.button("✕", key=f"del_rem_{r.get('id')}", help="Elimina"):
                     delete_reminder(r.get('id'))
                     st.rerun()
         else:
-            st.caption("Nessun promemoria in attesa.")
+            st.caption("Nessun promemoria in sospeso.")
 
 # ==========================================================
 # INTESTAZIONE PRINCIPALE
 # ==========================================================
 st.markdown("""
-<div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:12px; margin-bottom:16px; border-bottom:1px solid #EBE9E1;">
-    <h2 style="margin:0; font-weight:600; font-size:1.45rem; letter-spacing:-0.02em;">Claude Studio</h2>
-    <span style="font-size:0.80rem; background:#EBE8DE; color:#4A4844; padding:4px 10px; border-radius:6px; font-weight:500;">AI Workspace</span>
+<div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:12px; margin-bottom:16px; border-bottom:1px solid #282825;">
+    <h2 style="margin:0; font-weight:600; font-size:1.45rem; color:#EDEDEB; letter-spacing:-0.02em;">Claude Studio</h2>
+    <span style="font-size:0.80rem; background:#242421; color:#D97757; border:1px solid #33322E; padding:4px 10px; border-radius:6px; font-weight:600;">WORKSPACE PC</span>
 </div>
 """, unsafe_allow_html=True)
 
@@ -561,7 +604,7 @@ st.markdown("""
 tab_chat, tab_market, tab_docs, tab_yt, tab_news, tab_team = st.tabs([
     "Chat", 
     "Mercati Live", 
-    "Analisi Documenti", 
+    "Analisi File", 
     "Video Intelligence", 
     "Web Search", 
     "Team Multi-Agente"
@@ -635,19 +678,19 @@ with tab_market:
                 "Oro (GC=F)", "Petrolio (CL=F)", "EUR/USD (EURUSD=X)", "Altro Ticker"
             ]
         )
-        ticker_symbol = col_t2.text_input("Ticker:", value="AMZN").upper().strip() if preset_choice == "Altro Ticker" else preset_choice.split("(")[-1].replace(")", "").strip()
+        ticker_symbol = col_t2.text_input("Ticker Yahoo:", value="AMZN").upper().strip() if preset_choice == "Altro Ticker" else preset_choice.split("(")[-1].replace(")", "").strip()
         time_period = col_t3.selectbox("Orizzonte Temporale", ["1mo", "3mo", "6mo", "1y", "2y", "5y"], index=2)
 
         btn_stock = st.button("Aggiorna Grafico", type="primary", use_container_width=True)
 
     if btn_stock or f"stock_data_{ticker_symbol}" in st.session_state:
-        with st.spinner("Scaricamento quotazioni..."):
+        with st.spinner("Recupero dati mercato..."):
             try:
                 stock = yf.Ticker(ticker_symbol)
                 df_stock = stock.history(period=time_period)
 
                 if df_stock.empty:
-                    st.error(f"Nessun dato trovato per il simbolo {ticker_symbol}.")
+                    st.error(f"Nessun dato per il simbolo {ticker_symbol}.")
                 else:
                     st.session_state[f"stock_data_{ticker_symbol}"] = True
                     last_price = df_stock['Close'].iloc[-1]
@@ -663,26 +706,26 @@ with tab_market:
                     df_stock['SMA20'] = df_stock['Close'].rolling(window=20).mean()
                     df_stock['SMA50'] = df_stock['Close'].rolling(window=50).mean()
 
-                    # Grafico Plotly pulito con palette Claude
+                    # Grafico Plotly scuro perfettamente intonato a Claude Dark
                     fig = go.Figure()
                     fig.add_trace(go.Candlestick(
                         x=df_stock.index, open=df_stock['Open'], high=df_stock['High'],
                         low=df_stock['Low'], close=df_stock['Close'], name="Prezzo",
-                        increasing_line_color='#2A7E5E', decreasing_line_color='#D97757'
+                        increasing_line_color='#34D399', decreasing_line_color='#D97757'
                     ))
-                    fig.add_trace(go.Scatter(x=df_stock.index, y=df_stock['SMA20'], mode='lines', line=dict(color='#C1883D', width=1.5), name="SMA 20"))
-                    fig.add_trace(go.Scatter(x=df_stock.index, y=df_stock['SMA50'], mode='lines', line=dict(color='#5B6B7C', width=1.5), name="SMA 50"))
+                    fig.add_trace(go.Scatter(x=df_stock.index, y=df_stock['SMA20'], mode='lines', line=dict(color='#FBBF24', width=1.5), name="SMA 20"))
+                    fig.add_trace(go.Scatter(x=df_stock.index, y=df_stock['SMA50'], mode='lines', line=dict(color='#60A5FA', width=1.5), name="SMA 50"))
                     fig.update_layout(
-                        paper_bgcolor="#FBFBFA", plot_bgcolor="#FBFBFA",
-                        font=dict(family="Plus Jakarta Sans", color="#262524"),
-                        xaxis=dict(gridcolor="#EBE9E1", rangeslider_visible=False),
-                        yaxis=dict(gridcolor="#EBE9E1"),
+                        paper_bgcolor="#141413", plot_bgcolor="#141413",
+                        font=dict(family="Plus Jakarta Sans", color="#ECEBE8"),
+                        xaxis=dict(gridcolor="#282825", rangeslider_visible=False),
+                        yaxis=dict(gridcolor="#282825"),
                         height=460, margin=dict(l=10, r=10, t=20, b=10)
                     )
                     st.plotly_chart(fig, use_container_width=True)
 
                     if st.button(f"Genera Report Tecnico su {ticker_symbol}", type="primary"):
-                        with st.spinner("Analisi quantitativa in corso..."):
+                        with st.spinner("Analisi in corso..."):
                             prompt_fin = (
                                 f"Dati di mercato per {ticker_symbol}:\nPrezzo: {last_price:.2f}$, Variazione: {delta_pct:.2f}%\n"
                                 f"Ultime sedute:\n{df_stock.tail(15)[['Open', 'High', 'Low', 'Close', 'Volume']].to_csv()}\n\n"
@@ -705,27 +748,27 @@ with tab_docs:
 
         if parsed_data["type"] == "image":
             st.image(Image.open(uploaded_file), width=360)
-            img_p = st.text_area("Cosa vuoi che l'AI osservi nell'immagine?", value="Estrai e analizza dettagliatamente testi, dati numerici e punti chiave visibili.")
+            img_p = st.text_area("Cosa vuoi che l'AI analizzi nell'immagine?", value="Estrai e descrivi testi, dati numerici e dettagli chiave.")
             if st.button("Analizza Immagine", type="primary"):
-                with st.spinner("Gemini Vision in scansione..."):
+                with st.spinner("Gemini Vision in corso..."):
                     res_img = call_gemini_vision(parsed_data["b64"], parsed_data["mime"], img_p)
                 st.markdown(res_img)
                 render_export_buttons(f"Analisi_Img_{uploaded_file.name}", res_img, "img_exp")
 
         elif parsed_data["type"] == "dataframe":
             st.dataframe(parsed_data["df"].head(15), use_container_width=True)
-            df_task = st.text_area("Istruzioni per i dati tabellari:", value="Estrai i pattern, le anomalie e una sintesi statistica e strategica del dataset.")
+            df_task = st.text_area("Cosa calcolare sui dati?", value="Sintetizza i punti chiave, trend e anomalie di questa tabella.")
             if st.button("Elabora Dati", type="primary"):
-                with st.spinner("Analisi numerica in corso..."):
+                with st.spinner("Analisi dati in corso..."):
                     res_df = execute_ai_query("Sei un Senior Data Analyst.", f"DATI:\n{parsed_data['text']}\n\nOBIETTIVO:\n{df_task}", reasoning_choice, engine_preference)
                 st.markdown(res_df["content"])
                 render_export_buttons(f"Dataset_{uploaded_file.name}", res_df["content"], "df_exp")
 
         elif parsed_data["type"] == "text":
-            doc_task = st.text_area("Istruzioni per il documento:", value="Fornisci un riassunto esecutivo per punti chiave, conclusioni ed eventuali azioni operative.")
+            doc_task = st.text_area("Istruzioni sul documento:", value="Fornisci una sintesi esecutiva strutturata per punti chiave e conclusioni operative.")
             if st.button("Analizza Documento", type="primary"):
-                with st.spinner("Lettura del documento in corso..."):
-                    res_doc = execute_ai_query("Sei un consulente esecutivo.", f"TESTO:\n{parsed_data['text'][:16000]}\n\nISTRUZIONI:\n{doc_task}", reasoning_choice, engine_preference)
+                with st.spinner("Lettura documento..."):
+                    res_doc = execute_ai_query("Sei un consulente aziendale senior.", f"TESTO:\n{parsed_data['text'][:16000]}\n\nISTRUZIONI:\n{doc_task}", reasoning_choice, engine_preference)
                 st.markdown(res_doc["content"])
                 render_export_buttons(f"Documento_{uploaded_file.name}", res_doc["content"], "doc_exp")
 
@@ -741,7 +784,7 @@ with tab_yt:
             with c1:
                 st.video(f"https://www.youtube.com/watch?v={vid_id}")
             with c2:
-                yt_mode = st.radio("Cosa desideri estrarre?", ["Capitoli con Minutaggi e Sintesi", "Domanda Mirata"])
+                yt_mode = st.radio("Operazione:", ["Capitoli con Minutaggi e Sintesi", "Domanda Mirata"])
                 yt_question = st.text_input("Qual è la tua domanda?") if yt_mode == "Domanda Mirata" else ""
                 btn_yt = st.button("Analizza Contenuto Video", type="primary", use_container_width=True)
 
@@ -776,7 +819,7 @@ with tab_news:
             if s_data:
                 blocks = [f"FONTE: {s['title']} ({s['link']})\nTESTO: {s.get('full_text') or s.get('snippet')}" for s in s_data]
                 p_web = f"Quesito: '{q_web}'.\nFonti raccolte live:\n" + "\n---\n".join(blocks) + "\n\nRedigi un'analisi oggettiva e dettagliata citando le fonti."
-                with st.spinner("Redazione del report di rassegna..."):
+                with st.spinner("Redazione report informativo..."):
                     res_web = execute_ai_query("Sei un ricercatore documentale senior.", p_web, reasoning_choice, engine_preference)
                 st.markdown(res_web["content"])
                 render_export_buttons(f"Ricerca_{q_web[:25]}", res_web["content"], "web_exp")
@@ -787,7 +830,7 @@ with tab_news:
 # 6. TAB TEAM MULTI-AGENTE
 # ----------------------------------------------------------
 with tab_team:
-    st.markdown("<p style='color:#595650; font-size:0.90rem;'>Tre agenti specializzati collaborano: Gemini 2.5 Flash raccoglie la panoramica, Groq 120B approfondisce con reasoning, il Reviewer definisce il verdetto operativo finale.</p>", unsafe_allow_html=True)
+    st.markdown("<p style='color:#9E9D96; font-size:0.90rem;'>Tre agenti specializzati collaborano: Gemini raccoglie la panoramica, Groq 120B approfondisce con reasoning logico, il Reviewer formula il verdetto finale operativo.</p>", unsafe_allow_html=True)
     task_team = st.text_area("Compito per il Team Multi-Agente:", placeholder="es. Strategia operativa per creare una società di software B2B")
     
     if st.button("Avvia Collaborazione Agenti", type="primary"):
