@@ -13,6 +13,7 @@ from pypdf import PdfReader
 import docx
 from fpdf import FPDF
 from PIL import Image
+from youtube_transcript_api import YouTubeTranscriptApi
 import streamlit as st
 from groq import Groq
 from duckduckgo_search import DDGS
@@ -42,7 +43,6 @@ REMINDER_BACKEND_TOKEN = st.secrets.get("REMINDER_TOKEN", "")
 GROQ_DEFAULT_MODEL = st.secrets.get("GROQ_MODEL", "openai/gpt-oss-120b")
 GEMINI_DEFAULT_MODEL = st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash")
 
-# Protezione password opzionale
 if APP_PASSWORD:
     if "authenticated" not in st.session_state:
         st.session_state.authenticated = False
@@ -138,45 +138,36 @@ def parse_reminder_nlp(text: str):
 # GENERAZIONE REPORT: EXPORT IN PDF & WORD (.DOCX)
 # ==========================================================
 def create_pdf_report(title: str, text_content: str) -> bytes:
-    """Genera un documento PDF impaginato e formattato."""
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
     
-    # Intestazione
     pdf.set_font("Helvetica", style="B", size=18)
     pdf.cell(0, 12, "AI Workspace - Executive Report", new_x="LMARGIN", new_y="NEXT", align="C")
     
-    # Titolo report
     pdf.set_font("Helvetica", style="B", size=13)
     pdf.set_text_color(40, 40, 120)
     pdf.multi_cell(0, 8, f"Oggetto: {title}", new_x="LMARGIN", new_y="NEXT")
     
-    # Data di generazione
     pdf.set_font("Helvetica", style="I", size=9)
     pdf.set_text_color(100, 100, 100)
     now_str = datetime.datetime.now().strftime("%d/%m/%Y ore %H:%M")
     pdf.cell(0, 6, f"Data generazione: {now_str} | Sistema Multi-Agente PC", new_x="LMARGIN", new_y="NEXT")
     pdf.ln(5)
     
-    # Linea divisoria
     pdf.set_draw_color(200, 200, 200)
     pdf.line(10, pdf.get_y(), 200, pdf.get_y())
     pdf.ln(6)
     
-    # Corpo del testo (pulisce caratteri non compatibili con latin-1)
     pdf.set_font("Helvetica", size=10)
     pdf.set_text_color(20, 20, 20)
     
     clean_body = text_content.replace("’", "'").replace("“", '"').replace("”", '"').replace("–", "-")
-    clean_body = re.sub(r"[^\x00-\xFF]", " ", clean_body) # Sanifica caratteri Unicode speciali
-    
+    clean_body = re.sub(r"[^\x00-\xFF]", " ", clean_body)
     pdf.multi_cell(0, 6, clean_body)
-    
     return bytes(pdf.output())
 
 def create_docx_report(title: str, text_content: str) -> io.BytesIO:
-    """Genera un file Word (.docx) ben strutturato."""
     doc = docx.Document()
     doc.add_heading("AI Workspace - Executive Report", level=0)
     doc.add_paragraph(f"Oggetto: {title}", style="Intense Quote")
@@ -185,7 +176,6 @@ def create_docx_report(title: str, text_content: str) -> io.BytesIO:
     p_meta.runs[0].font.italic = True
     doc.add_heading("Contenuto Analitico", level=1)
     
-    # Suddivide per paragrafi
     for p in text_content.split("\n\n"):
         if p.strip():
             doc.add_paragraph(p.strip())
@@ -196,7 +186,6 @@ def create_docx_report(title: str, text_content: str) -> io.BytesIO:
     return bio
 
 def render_export_buttons(title: str, content: str, unique_key: str):
-    """Renderizza i pulsanti per scaricare i report in PDF o Word."""
     if not content.strip():
         return
     st.markdown("##### 📥 Esporta questo Report sul PC")
@@ -228,13 +217,55 @@ def render_export_buttons(title: str, content: str, unique_key: str):
         col_docx.caption(f"Word non disponibile: {e}")
 
 # ==========================================================
-# PARSER PER FILE E DOCUMENTI CARICATI (PDF, WORD, EXCEL, IMG)
+# POTENZIAMENTO 4: YOUTUBE & VIDEO INTELLIGENCE
+# ==========================================================
+def extract_youtube_video_id(url: str):
+    """Estrae l'ID univoco di 11 caratteri da qualsiasi link YouTube."""
+    pattern = r"(?:v=|\/|youtu\.be\/|embed\/)([0-9A-Za-z_-]{11})"
+    match = re.search(pattern, url.strip())
+    return match.group(1) if match else None
+
+def get_youtube_transcript_with_timestamps(video_id: str):
+    """Scarica la trascrizione completa del video con indicazione dei minuti e secondi."""
+    try:
+        transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+        # Prova a prendere italiano o inglese, manuale o auto-generato
+        try:
+            transcript = transcript_list.find_transcript(['it', 'en', 'es', 'fr', 'de'])
+        except Exception:
+            transcript = transcript_list.find_generated_transcript(['it', 'en', 'es', 'fr', 'de'])
+            
+        data = transcript.fetch()
+        formatted_lines = []
+        for entry in data:
+            start_sec = int(entry.get('start', 0))
+            minutes = start_sec // 60
+            seconds = start_sec % 60
+            time_str = f"{minutes:02d}:{seconds:02d}"
+            text = entry.get('text', '').strip()
+            formatted_lines.append(f"[{time_str}] {text}")
+        return "\n".join(formatted_lines), None
+    except Exception as e:
+        # Fallback diretto con get_transcript
+        try:
+            data = YouTubeTranscriptApi.get_transcript(video_id, languages=['it', 'en'])
+            formatted_lines = []
+            for entry in data:
+                start_sec = int(entry.get('start', 0))
+                minutes = start_sec // 60
+                seconds = start_sec % 60
+                time_str = f"{minutes:02d}:{seconds:02d}"
+                text = entry.get('text', '').strip()
+                formatted_lines.append(f"[{time_str}] {text}")
+            return "\n".join(formatted_lines), None
+        except Exception as err:
+            return None, f"Trascrizione non disponibile per questo video (potrebbe avere i sottotitoli disabilitati dall'autore). Dettagli: {err}"
+
+# ==========================================================
+# PARSER PER FILE E DOCUMENTI (PDF, WORD, EXCEL, IMG)
 # ==========================================================
 def parse_uploaded_file(uploaded_file):
-    """Estrae testo, tabelle o immagini da qualsiasi file caricato."""
     fname = uploaded_file.name.lower()
-    
-    # 1. File PDF
     if fname.endswith(".pdf"):
         reader = PdfReader(uploaded_file)
         full_text = []
@@ -242,27 +273,18 @@ def parse_uploaded_file(uploaded_file):
             txt = page.extract_text()
             if txt:
                 full_text.append(f"--- Pagina {idx+1} ---\n{txt}")
-        extracted = "\n\n".join(full_text)
-        return {"type": "text", "text": extracted, "info": f"PDF con {len(reader.pages)} pagine"}
+        return {"type": "text", "text": "\n\n".join(full_text), "info": f"PDF con {len(reader.pages)} pagine"}
 
-    # 2. File Word (.docx)
     elif fname.endswith(".docx"):
         doc = docx.Document(uploaded_file)
         full_text = [p.text for p in doc.paragraphs if p.text.strip()]
         return {"type": "text", "text": "\n\n".join(full_text), "info": f"Documento Word con {len(full_text)} paragrafi"}
 
-    # 3. File Excel o CSV
-    elif fname.endswith(".xlsx") or fname.endswith(".xls") or fname.endswith(".csv"):
-        if fname.endswith(".csv"):
-            df = pd.read_csv(uploaded_file)
-        else:
-            df = pd.read_excel(uploaded_file)
-        
-        # Statistiche e anteprima testuale
+    elif fname.endswith((".xlsx", ".xls", ".csv")):
+        df = pd.read_csv(uploaded_file) if fname.endswith(".csv") else pd.read_excel(uploaded_file)
         buffer = io.StringIO()
         df.info(buf=buffer)
         schema_info = buffer.getvalue()
-        
         sample_csv = df.head(50).to_csv(index=False)
         summary = (
             f"STRUTTURA DATI ({df.shape[0]} righe, {df.shape[1]} colonne):\n"
@@ -272,7 +294,6 @@ def parse_uploaded_file(uploaded_file):
         )
         return {"type": "dataframe", "df": df, "text": summary, "info": f"Tabella con {df.shape[0]} righe e {df.shape[1]} colonne"}
 
-    # 4. Immagini (Visione Gemini)
     elif fname.endswith((".png", ".jpg", ".jpeg", ".webp")):
         img_bytes = uploaded_file.getvalue()
         b64_img = base64.b64encode(img_bytes).decode("utf-8")
@@ -280,10 +301,8 @@ def parse_uploaded_file(uploaded_file):
         return {"type": "image", "b64": b64_img, "mime": mime, "info": f"Immagine ({fname})"}
 
     else:
-        # File di testo generico
         try:
-            txt = uploaded_file.getvalue().decode("utf-8")
-            return {"type": "text", "text": txt, "info": "File di Testo"}
+            return {"type": "text", "text": uploaded_file.getvalue().decode("utf-8"), "info": "File di Testo"}
         except Exception:
             return {"type": "unknown", "text": "", "info": "Formato non supportato"}
 
@@ -291,7 +310,6 @@ def parse_uploaded_file(uploaded_file):
 # CHIAMATE AI (GROQ, GEMINI E VISIONE)
 # ==========================================================
 def call_gemini_vision(b64_image, mime_type, prompt_text):
-    """Analisi visiva delle immagini tramite Gemini 2.5 Flash."""
     for key in GEMINI_KEY_LIST:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_DEFAULT_MODEL}:generateContent?key={key}"
@@ -305,8 +323,7 @@ def call_gemini_vision(b64_image, mime_type, prompt_text):
             }
             resp = requests.post(url, json=payload, timeout=25)
             if resp.status_code == 200:
-                data = resp.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"]
+                return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
         except Exception:
             continue
     return "⚠️ Errore nell'analisi dell'immagine: chiavi Gemini non disponibili."
@@ -450,9 +467,10 @@ with st.sidebar.expander("⏰ Promemoria Telegram", expanded=False):
 # ==========================================================
 # TABS PRINCIPALI DELL'APPLICAZIONE
 # ==========================================================
-tab_chat, tab_docs, tab_news, tab_team = st.tabs([
+tab_chat, tab_docs, tab_yt, tab_news, tab_team = st.tabs([
     "💬 Chat & Assistente", 
     "📁 Analisi File & Report", 
+    "🎥 YouTube & Video Intelligence",
     "🌐 Web Search & Articoli", 
     "👥 Team Multi-Agente"
 ])
@@ -480,7 +498,6 @@ with tab_chat:
         with st.chat_message("user"):
             st.markdown(user_query)
 
-        # Ricordo permanente
         m_match = re.search(r"^(?:ricordati\s+che|memorizza\s+che|tieni\s+a\s+mente\s+che)\s+(.+)$", user_query.strip(), re.IGNORECASE)
         if m_match:
             fact = m_match.group(1).strip()
@@ -492,7 +509,6 @@ with tab_chat:
             st.session_state.chat_messages.append({"role": "assistant", "content": reply, "engine": "Memory Storage"})
             st.rerun()
 
-        # Promemoria
         elif any(k in user_query.lower() for k in ["ricordami", "promemoria"]):
             due_dt, task = parse_reminder_nlp(user_query)
             if due_dt:
@@ -519,8 +535,6 @@ with tab_chat:
 # ----------------------------------------------------------
 with tab_docs:
     st.subheader("📁 Analisi Documenti & File da PC")
-    st.markdown("Trascina o carica file **PDF, Word, Excel, CSV o Immagini** per interrogarli, analizzarli ed esportare il report.")
-
     uploaded_file = st.file_uploader(
         "Carica un file dal tuo PC:",
         type=["pdf", "docx", "xlsx", "xls", "csv", "png", "jpg", "jpeg"],
@@ -531,7 +545,6 @@ with tab_docs:
         parsed_data = parse_uploaded_file(uploaded_file)
         st.info(f"📄 **File caricato:** `{uploaded_file.name}` ({parsed_data.get('info')})")
 
-        # Se è un'immagine, mostrala in anteprima
         if parsed_data["type"] == "image":
             img = Image.open(uploaded_file)
             st.image(img, caption="Anteprima Immagine", width=400)
@@ -544,16 +557,11 @@ with tab_docs:
                 st.markdown(img_result)
                 render_export_buttons(f"Analisi Immagine: {uploaded_file.name}", img_result, "img_exp")
 
-        # Se è un file Excel / CSV, mostra tabella interattiva
         elif parsed_data["type"] == "dataframe":
             df = parsed_data["df"]
             st.markdown("##### 📊 Anteprima Tabella Dati:")
             st.dataframe(df.head(20), use_container_width=True)
-            
-            doc_task = st.text_area(
-                "Cosa vuoi sapere o calcolare su questi dati?",
-                value="Analizza questo dataset: sintetizza i trend principali, evidenzia eventuali anomalie e fornisci un riepilogo statistico e strategico."
-            )
+            doc_task = st.text_area("Cosa vuoi sapere o calcolare su questi dati?", value="Analizza questo dataset: sintetizza i trend principali, evidenzia eventuali anomalie e fornisci un riepilogo statistico e strategico.")
             if st.button("📊 Elabora Analisi Dati", key="btn_analyze_df"):
                 with st.spinner("Il modello sta esaminando le tabelle numeriche..."):
                     prompt = f"DATI TABELLARI:\n{parsed_data['text']}\n\nOBIETTIVO UTENTE:\n{doc_task}"
@@ -562,15 +570,11 @@ with tab_docs:
                 st.markdown(res_df["content"])
                 render_export_buttons(f"Analisi Dataset: {uploaded_file.name}", res_df["content"], "df_exp")
 
-        # Se è PDF, Word o Testo
         elif parsed_data["type"] == "text":
             with st.expander("👁️ Mostra testo estratto dal documento", expanded=False):
                 st.text_area("Estratto testo:", parsed_data["text"][:3000] + ("..." if len(parsed_data["text"]) > 3000 else ""), height=200)
 
-            doc_task = st.text_area(
-                "Istruzioni di analisi sul documento:",
-                value="Fornisci una sintesi esecutiva dettagliata di questo documento, suddivisa per punti chiave, conclusioni e azioni operative consigliate."
-            )
+            doc_task = st.text_area("Istruzioni di analisi sul documento:", value="Fornisci una sintesi esecutiva dettagliata di questo documento, suddivisa per punti chiave, conclusioni e azioni operative consigliate.")
             if st.button("📑 Avvia Analisi Approfondita Documento", key="btn_analyze_doc"):
                 with st.spinner("Lettura del testo e composizione del documento in corso..."):
                     prompt = f"CONTENUTO DOCUMENTO:\n{parsed_data['text'][:15000]}\n\nISTRUZIONI DI ANALISI:\n{doc_task}"
@@ -580,7 +584,86 @@ with tab_docs:
                 render_export_buttons(f"Analisi Documento: {uploaded_file.name}", res_doc["content"], "doc_exp")
 
 # ----------------------------------------------------------
-# TAB 3: WEB SEARCH & LETTORE INTEGRALE ARTICOLI + EXPORT
+# TAB 3: POTENZIAMENTO 4 - YOUTUBE & VIDEO INTELLIGENCE
+# ----------------------------------------------------------
+with tab_yt:
+    st.subheader("🎥 YouTube & Podcast Intelligence")
+    st.markdown("Incolla l'indirizzo di qualsiasi video YouTube per estrarne il testo, creare riassunti suddivisi in capitoli con **minutaggi precisi (timestamp)** e fare domande sul contenuto.")
+
+    yt_url = st.text_input("Incolla qui il link di YouTube:", placeholder="es. https://www.youtube.com/watch?v=... oppure https://youtu.be/...")
+
+    if yt_url:
+        vid_id = extract_youtube_video_id(yt_url)
+        if not vid_id:
+            st.error("Link YouTube non riconosciuto. Verifica che contenga un indirizzo valido.")
+        else:
+            col_video, col_info = st.columns([1, 1])
+            with col_video:
+                st.video(f"https://www.youtube.com/watch?v=s_{vid_id}" if "s_" in vid_id else f"https://www.youtube.com/watch?v={vid_id}")
+            
+            with col_info:
+                st.markdown("#### Opzioni di Analisi Video")
+                yt_action = st.radio(
+                    "Cosa vuoi elaborare?",
+                    ["Mappa Capitoli con Minutaggi (Timestamp) & Sintesi Esecutiva", "Fai una Domanda Specifica sul Video"]
+                )
+                custom_yt_question = ""
+                if yt_action == "Fai una Domanda Specifica sul Video":
+                    custom_yt_question = st.text_input("Qual è la tua domanda sul video?", placeholder="es. Cosa dice l'oratore riguardo alla gestione del rischio?")
+
+                btn_yt_run = st.button("🚀 Elabora Contenuto Video", key="btn_yt_analyze", use_container_width=True)
+
+            if btn_yt_run:
+                with st.spinner("Estrazione della trascrizione completa dal video in corso..."):
+                    transcript_text, err = get_youtube_transcript_with_timestamps(vid_id)
+
+                if err:
+                    st.error(err)
+                else:
+                    st.success("✅ Trascrizione estratta con successo!")
+                    
+                    with st.expander("📜 Trascrizione Integrale con Minutaggi", expanded=False):
+                        st.text_area("Testo completo:", transcript_text, height=220)
+
+                    # Troncamento di sicurezza se il video dura oltre 2 ore
+                    safe_transcript = transcript_text[:25000]
+
+                    if yt_action == "Mappa Capitoli con Minutaggi (Timestamp) & Sintesi Esecutiva":
+                        prompt_yt = (
+                            f"Ecco la trascrizione completa di un video YouTube con i relativi minutaggi [MM:SS]:\n\n"
+                            f"{safe_transcript}\n\n"
+                            "COMPITO:\n"
+                            "1. SINTESI ESECUTIVA: Spiega in 4-5 punti chiari e approfonditi di cosa parla il video.\n"
+                            "2. MAPPA DEI CAPITOLI CON MINUTAGGI (TIMESTAMPS): Crea una scaletta cronologica ordinata con i timestamp precisi (es. `[04:20] - Titolo capitolo`) e una sintesi di ciò che viene spiegato in quel blocco.\n"
+                            "3. PUNTI CHIAVE E CONCLUSIONI: Elenca le lezioni pratiche o le conclusioni finali più importanti emerse."
+                        )
+                        with st.spinner("Il Team AI sta analizzando i capitoli e i minutaggi..."):
+                            res_yt = execute_ai_query("Sei un Analista Video e Podcast senior esperto nella creazione di note operative e sintesi cronologiche.", prompt_yt, reasoning_choice)
+
+                        st.markdown("### 📊 Report Cronologico del Video")
+                        if res_yt.get("reasoning"):
+                            with st.expander("💭 Processo di Ragionamento", expanded=False):
+                                st.markdown(res_yt["reasoning"])
+                        st.markdown(res_yt["content"])
+                        render_export_buttons(f"Analisi Video YouTube {vid_id}", res_yt["content"], "yt_report_exp")
+
+                    else:
+                        prompt_yt_q = (
+                            f"Ecco la trascrizione con i minutaggi [MM:SS] di un video YouTube:\n\n"
+                            f"{safe_transcript}\n\n"
+                            f"DOMANDA DELL'UTENTE: {custom_yt_question}\n\n"
+                            "Rispondi in modo esaustivo basandoti esclusivamente sul testo del video. "
+                            "Indica sempre a quale minuto e secondo [MM:SS] l'argomento viene trattato dall'oratore."
+                        )
+                        with st.spinner("Ricerca della risposta nei minutaggi del video..."):
+                            res_yt_q = execute_ai_query("Sei un Assistente esperto nell'estrazione mirata di informazioni da video e lezioni.", prompt_yt_q, reasoning_choice)
+
+                        st.markdown("### 🎯 Risposta alla Domanda sul Video")
+                        st.markdown(res_yt_q["content"])
+                        render_export_buttons(f"Risposta Video: {custom_yt_question[:30]}", res_yt_q["content"], "yt_q_exp")
+
+# ----------------------------------------------------------
+# TAB 4: WEB SEARCH & LETTORE INTEGRALE ARTICOLI + EXPORT
 # ----------------------------------------------------------
 with tab_news:
     st.subheader("🌐 Ricerca Notizie & Web con Analisi Integrale Articoli")
@@ -612,7 +695,7 @@ with tab_news:
                 st.warning("Nessun risultato trovato.")
 
 # ----------------------------------------------------------
-# TAB 4: TEAM MULTI-AGENTE + EXPORT
+# TAB 5: TEAM MULTI-AGENTE + EXPORT
 # ----------------------------------------------------------
 with tab_team:
     st.subheader("👥 Collaborazione Multi-Agente (Reporter, Analyst, Reviewer)")
