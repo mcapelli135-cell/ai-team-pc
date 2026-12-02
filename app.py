@@ -1,867 +1,646 @@
-from datetime import datetime, timedelta, timezone
-import hmac
-import html
-import json
+import os
 import re
-from urllib.parse import quote
-import uuid
-from zoneinfo import ZoneInfo
-
-from bs4 import BeautifulSoup
-import feedparser
-from groq import Groq
+import io
+import json
+import base64
 import requests
+import datetime
+import dateparser
+import feedparser
+import bs4
+import pandas as pd
+from pypdf import PdfReader
+import docx
+from fpdf import FPDF
+from PIL import Image
 import streamlit as st
+from groq import Groq
+from duckduckgo_search import DDGS
 
-# Import sicuro del motore di ricerca Web DuckDuckGo
-try:
-    from duckduckgo_search import DDGS
-
-    DDGS_AVAILABLE = True
-except Exception:
-    DDGS_AVAILABLE = False
-
+# ==========================================================
+# CONFIGURAZIONE PAGINA
+# ==========================================================
 st.set_page_config(
-    page_title="AI Team PC — Potenziamento 1 (Web + Articoli Completi)",
-    page_icon="🖥️",
+    page_title="AI Workspace PC - Complete Suite",
+    page_icon="🧠",
     layout="wide",
+    initial_sidebar_state="expanded"
 )
 
-ROME = ZoneInfo("Europe/Rome")
+# ==========================================================
+# GESTIONE CHIAVI E SECRETS
+# ==========================================================
+GROQ_KEYS_RAW = st.secrets.get("GROQ_API_KEYS", "")
+GEMINI_KEYS_RAW = st.secrets.get("GEMINI_API_KEYS", "")
+GROQ_KEY_LIST = [k.strip() for k in GROQ_KEYS_RAW.split(",") if k.strip()]
+GEMINI_KEY_LIST = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 
+APP_PASSWORD = st.secrets.get("APP_PASSWORD", "")
+REMINDER_BACKEND_URL = st.secrets.get("REMINDER_URL", "")
+REMINDER_BACKEND_TOKEN = st.secrets.get("REMINDER_TOKEN", "")
 
-# ---------- 1. LOGIN ----------
-def require_login():
-    expected_password = str(st.secrets.get("APP_PASSWORD", "")).strip()
-    if not expected_password:
-        st.error("⚠️ Configura APP_PASSWORD nei Secrets di Streamlit.")
+GROQ_DEFAULT_MODEL = st.secrets.get("GROQ_MODEL", "openai/gpt-oss-120b")
+GEMINI_DEFAULT_MODEL = st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash")
+
+# Protezione password opzionale
+if APP_PASSWORD:
+    if "authenticated" not in st.session_state:
+        st.session_state.authenticated = False
+    if not st.session_state.authenticated:
+        st.title("🔒 Accesso Riservato AI Workspace PC")
+        pwd_input = st.text_input("Inserisci la password:", type="password")
+        if st.button("Accedi"):
+            if pwd_input == APP_PASSWORD:
+                st.session_state.authenticated = True
+                st.rerun()
+            else:
+                st.error("Password errata!")
         st.stop()
 
-    if st.session_state.get("authenticated", False):
-        return
+# ==========================================================
+# GESTIONE MEMORIA & PROMEMORIA (GAS)
+# ==========================================================
+def call_gas_backend(action: str, payload_extra: dict = None):
+    if not REMINDER_BACKEND_URL or not REMINDER_BACKEND_TOKEN:
+        return {"ok": False, "error": "Credenziali Google Apps Script non configurate nei secrets."}
+    payload = {"action": action, "token": REMINDER_BACKEND_TOKEN}
+    if payload_extra:
+        payload.update(payload_extra)
+    try:
+        resp = requests.post(REMINDER_BACKEND_URL, json=payload, timeout=15)
+        return resp.json()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
-    col1, col2, col3 = st.columns([1, 2, 1])
-    with col2:
-        st.title("🖥️ Il Mio Hub AI per PC")
-        st.caption(
-            "OpenAI GPT-OSS 120B + Gemini 2.5 Flash · Ricerca Web Totale attiva"
-        )
-        with st.form("login_form"):
-            pwd = st.text_input("Password del sito", type="password")
-            if st.form_submit_button("Accedi", type="primary"):
-                if hmac.compare_digest(
-                    pwd.encode("utf-8"), expected_password.encode("utf-8")
-                ):
-                    st.session_state["authenticated"] = True
-                    st.rerun()
-                else:
-                    st.error("Password errata.")
-    st.stop()
+def fetch_long_term_memories():
+    res = call_gas_backend("get_memories")
+    return res.get("memories", []) if res.get("ok") else []
 
+def save_long_term_memory(note: str):
+    return call_gas_backend("save_memory", {"note": note})
 
-require_login()
+def delete_long_term_memory(mem_id: str):
+    return call_gas_backend("delete_memory", {"id": mem_id})
 
+if "memories" not in st.session_state:
+    st.session_state.memories = fetch_long_term_memories()
 
-# ---------- 2. GESTIONE MULTI-CHIAVE E MODELLI ----------
-def parse_keys(secret_names):
-    keys = []
-    for name in secret_names:
-        raw = str(st.secrets.get(name, "")).strip()
-        if raw:
-            for k in raw.split(","):
-                if k.strip() and k.strip() not in keys:
-                    keys.append(k.strip())
-    return keys
+def refresh_memories():
+    st.session_state.memories = fetch_long_term_memories()
 
-
-GROQ_KEYS = parse_keys(["GROQ_API_KEYS", "GROQ_API_KEY"])
-GEMINI_KEYS = parse_keys(["GEMINI_API_KEYS", "GEMINI_API_KEY"])
-
-GROQ_MODELS = [
-    str(st.secrets.get("GROQ_MODEL", "openai/gpt-oss-120b")).strip(),
-    "llama-3.3-70b-versatile",
-]
-
-GEMINI_MODELS = [
-    str(st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash")).strip(),
-    "gemini-2.0-flash",
-]
-
-if not GROQ_KEYS and not GEMINI_KEYS:
-    st.error(
-        "⚠️ Inserisci almeno GROQ_API_KEYS o GEMINI_API_KEYS nei Secrets di Streamlit."
+def build_memory_system_context():
+    mems = st.session_state.memories
+    if not mems:
+        return ""
+    bullet_list = "\n".join([f"- [{m.get('date', '')}] {m.get('note', '')}" for m in mems])
+    return (
+        "\n\n==================================================\n"
+        "MEMORIA PERMANENTE UTENTE (GOOGLE DRIVE):\n"
+        f"{bullet_list}\n"
+        "Usa queste informazioni per personalizzare le risposte tenendo conto del contesto passato.\n"
+        "==================================================\n"
     )
-    st.stop()
-
-
-def call_groq_sdk(
-    api_key,
-    model,
-    system_instruction,
-    prompt,
-    temperature=0.6,
-    reasoning_effort="medium",
-):
-    client = Groq(api_key=api_key)
-    kwargs = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_instruction},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": temperature,
-        "max_completion_tokens": 2048,
-        "top_p": 1,
-        "stream": False,
-        "stop": None,
-    }
-    if "gpt-oss" in model:
-        kwargs["reasoning_effort"] = reasoning_effort
-
-    completion = client.chat.completions.create(**kwargs)
-    text = str(completion.choices[0].message.content or "").strip()
-    text = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
-
-    if not text:
-        raise RuntimeError(f"Risposta vuota da {model}")
-    return text
-
-
-def call_gemini_api(
-    api_key, model, system_instruction, prompt, temperature=0.3
-):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='-._')}:generateContent"
-    payload = {
-        "systemInstruction": {"parts": [{"text": system_instruction}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": temperature,
-            "maxOutputTokens": 2048,
-        },
-    }
-    res = requests.post(
-        url,
-        headers={
-            "x-goog-api-key": api_key,
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=45,
-    )
-    if not res.ok:
-        raise RuntimeError(f"Gemini ({model}) HTTP {res.status_code}")
-
-    data = res.json()
-    candidates = data.get("candidates") or []
-    if not candidates:
-        raise RuntimeError("Nessun candidato da Gemini.")
-
-    parts = candidates[0].get("content", {}).get("parts", [])
-    text = "\n".join(
-        str(p.get("text", ""))
-        for p in parts
-        if isinstance(p, dict)
-        and p.get("text")
-        and not p.get("thought", False)
-    ).strip()
-    if not text:
-        raise RuntimeError("Risposta vuota da Gemini.")
-    return text
-
-
-def ask_ai(
-    system_instruction,
-    prompt,
-    prefer="groq",
-    temperature=0.5,
-    reasoning_effort="medium",
-):
-    errors = []
-    order = ["groq", "gemini"] if prefer == "groq" else ["gemini", "groq"]
-
-    for provider in order:
-        if provider == "groq" and GROQ_KEYS:
-            for model in dict.fromkeys(GROQ_MODELS):
-                for idx, key in enumerate(GROQ_KEYS, start=1):
-                    try:
-                        ans = call_groq_sdk(
-                            key,
-                            model,
-                            system_instruction,
-                            prompt,
-                            temperature=temperature,
-                            reasoning_effort=reasoning_effort,
-                        )
-                        tag = (
-                            f" · Reasoning: {reasoning_effort}"
-                            if "gpt-oss" in model
-                            else ""
-                        )
-                        return ans, f"Groq ({model}{tag} · Key #{idx})"
-                    except Exception as e:
-                        errors.append(f"Groq {model}: {str(e)[:120]}")
-
-        elif provider == "gemini" and GEMINI_KEYS:
-            for model in dict.fromkeys(GEMINI_MODELS):
-                for idx, key in enumerate(GEMINI_KEYS, start=1):
-                    try:
-                        ans = call_gemini_api(
-                            key,
-                            model,
-                            system_instruction,
-                            prompt,
-                            temperature=temperature,
-                        )
-                        return ans, f"Gemini ({model} · Key #{idx})"
-                    except Exception as e:
-                        errors.append(f"Gemini {model}: {str(e)[:120]}")
-
-    raise RuntimeError("Tutte le chiavi AI hanno dato errore: " + " | ".join(errors))
-
-
-# ---------- 3. MOTORE PROMEMORIA ----------
-def call_reminder_backend(payload):
-    url = str(st.secrets.get("REMINDER_URL", "")).strip()
-    token = str(st.secrets.get("REMINDER_TOKEN", "")).strip()
-    if not url or not token:
-        raise RuntimeError("Configura REMINDER_URL e REMINDER_TOKEN nei Secrets.")
-
-    body = dict(payload)
-    body["token"] = token
-    res = requests.post(url, json=body, timeout=20)
-    res.raise_for_status()
-    data = res.json()
-    if not data.get("ok"):
-        raise RuntimeError(str(data.get("error", "Errore server promemoria.")))
-    return data
-
 
 def fetch_active_reminders():
+    res = call_gas_backend("list")
+    return res.get("reminders", []) if res.get("ok") else []
+
+def schedule_reminder(due_dt: datetime.datetime, text: str):
+    return call_gas_backend("create", {
+        "due_at": due_dt.strftime("%Y-%m-%d %H:%M:00"),
+        "message": text
+    })
+
+def delete_reminder(rem_id: str):
+    return call_gas_backend("delete", {"id": rem_id})
+
+def parse_reminder_nlp(text: str):
+    now = datetime.datetime.now()
+    clean_text = text.strip()
+    match = re.search(r"ricordami\s+(?:di\s+)?(.+?)\s+(tra\s+\d+\s+\w+|domani.*|oggi.*|alle\s+\d+[:.]\d+.*|il\s+\d+.*)", clean_text, re.IGNORECASE)
+    if match:
+        msg_part = match.group(1).strip()
+        time_part = match.group(2).strip()
+    else:
+        parts = re.split(r"\b(tra|domani|oggi|alle|il)\b", clean_text, maxsplit=1, flags=re.IGNORECASE)
+        if len(parts) >= 3:
+            msg_part = parts[0].replace("ricordami", "").replace("promemoria", "").strip()
+            time_part = parts[1] + parts[2]
+        else:
+            return None, None
+
+    dt = dateparser.parse(time_part, languages=['it'], settings={'PREFER_DATES_FROM': 'future', 'RELATIVE_BASE': now})
+    if dt and dt <= now:
+        dt = dt + datetime.timedelta(days=1)
+    return dt, msg_part if msg_part else clean_text
+
+# ==========================================================
+# GENERAZIONE REPORT: EXPORT IN PDF & WORD (.DOCX)
+# ==========================================================
+def create_pdf_report(title: str, text_content: str) -> bytes:
+    """Genera un documento PDF impaginato e formattato."""
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    
+    # Intestazione
+    pdf.set_font("Helvetica", style="B", size=18)
+    pdf.cell(0, 12, "AI Workspace - Executive Report", new_x="LMARGIN", new_y="NEXT", align="C")
+    
+    # Titolo report
+    pdf.set_font("Helvetica", style="B", size=13)
+    pdf.set_text_color(40, 40, 120)
+    pdf.multi_cell(0, 8, f"Oggetto: {title}", new_x="LMARGIN", new_y="NEXT")
+    
+    # Data di generazione
+    pdf.set_font("Helvetica", style="I", size=9)
+    pdf.set_text_color(100, 100, 100)
+    now_str = datetime.datetime.now().strftime("%d/%m/%Y ore %H:%M")
+    pdf.cell(0, 6, f"Data generazione: {now_str} | Sistema Multi-Agente PC", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(5)
+    
+    # Linea divisoria
+    pdf.set_draw_color(200, 200, 200)
+    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+    pdf.ln(6)
+    
+    # Corpo del testo (pulisce caratteri non compatibili con latin-1)
+    pdf.set_font("Helvetica", size=10)
+    pdf.set_text_color(20, 20, 20)
+    
+    clean_body = text_content.replace("’", "'").replace("“", '"').replace("”", '"').replace("–", "-")
+    clean_body = re.sub(r"[^\x00-\xFF]", " ", clean_body) # Sanifica caratteri Unicode speciali
+    
+    pdf.multi_cell(0, 6, clean_body)
+    
+    return bytes(pdf.output())
+
+def create_docx_report(title: str, text_content: str) -> io.BytesIO:
+    """Genera un file Word (.docx) ben strutturato."""
+    doc = docx.Document()
+    doc.add_heading("AI Workspace - Executive Report", level=0)
+    doc.add_paragraph(f"Oggetto: {title}", style="Intense Quote")
+    now_str = datetime.datetime.now().strftime("%d/%m/%Y alle ore %H:%M")
+    p_meta = doc.add_paragraph(f"Generato il: {now_str} tramite AI Workspace PC")
+    p_meta.runs[0].font.italic = True
+    doc.add_heading("Contenuto Analitico", level=1)
+    
+    # Suddivide per paragrafi
+    for p in text_content.split("\n\n"):
+        if p.strip():
+            doc.add_paragraph(p.strip())
+            
+    bio = io.BytesIO()
+    doc.save(bio)
+    bio.seek(0)
+    return bio
+
+def render_export_buttons(title: str, content: str, unique_key: str):
+    """Renderizza i pulsanti per scaricare i report in PDF o Word."""
+    if not content.strip():
+        return
+    st.markdown("##### 📥 Esporta questo Report sul PC")
+    col_pdf, col_docx = st.columns(2)
     try:
-        return call_reminder_backend({"action": "list"}).get("reminders", [])
-    except Exception:
-        return None
-
-
-# ---------- 4. POTENZIAMENTO #1: RICERCA WEB TOTALE + LETTURA ARTICOLI COMPLETI ----------
-def clean_html(raw_html):
-    no_tags = re.sub(r"<[^>]+>", " ", str(raw_html or ""))
-    return re.sub(r"\s+", " ", html.unescape(no_tags)).strip()
-
-
-def extract_full_article_text(url, max_chars=2500):
-    """Entra dentro il link dell'articolo, rimuove pubblicità e menu, e legge il testo vero."""
-    if not url or "news.google.com" in url:
-        return ""
+        pdf_bytes = create_pdf_report(title, content)
+        col_pdf.download_button(
+            label="📄 Scarica Report in PDF",
+            data=pdf_bytes,
+            file_name=f"Report_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+            mime="application/pdf",
+            key=f"pdf_{unique_key}",
+            use_container_width=True
+        )
+    except Exception as e:
+        col_pdf.caption(f"PDF non disponibile: {e}")
+        
     try:
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-            )
-        }
-        res = requests.get(url, headers=headers, timeout=8)
-        if not res.ok or "text/html" not in res.headers.get("Content-Type", ""):
-            return ""
+        docx_bytes = create_docx_report(title, content)
+        col_docx.download_button(
+            label="📝 Scarica Documento Word (.docx)",
+            data=docx_bytes.getvalue(),
+            file_name=f"Report_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.docx",
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            key=f"docx_{unique_key}",
+            use_container_width=True
+        )
+    except Exception as e:
+        col_docx.caption(f"Word non disponibile: {e}")
 
-        soup = BeautifulSoup(res.text, "html.parser")
-        for tag in soup(
-            ["script", "style", "nav", "footer", "header", "aside", "form"]
-        ):
+# ==========================================================
+# PARSER PER FILE E DOCUMENTI CARICATI (PDF, WORD, EXCEL, IMG)
+# ==========================================================
+def parse_uploaded_file(uploaded_file):
+    """Estrae testo, tabelle o immagini da qualsiasi file caricato."""
+    fname = uploaded_file.name.lower()
+    
+    # 1. File PDF
+    if fname.endswith(".pdf"):
+        reader = PdfReader(uploaded_file)
+        full_text = []
+        for idx, page in enumerate(reader.pages):
+            txt = page.extract_text()
+            if txt:
+                full_text.append(f"--- Pagina {idx+1} ---\n{txt}")
+        extracted = "\n\n".join(full_text)
+        return {"type": "text", "text": extracted, "info": f"PDF con {len(reader.pages)} pagine"}
+
+    # 2. File Word (.docx)
+    elif fname.endswith(".docx"):
+        doc = docx.Document(uploaded_file)
+        full_text = [p.text for p in doc.paragraphs if p.text.strip()]
+        return {"type": "text", "text": "\n\n".join(full_text), "info": f"Documento Word con {len(full_text)} paragrafi"}
+
+    # 3. File Excel o CSV
+    elif fname.endswith(".xlsx") or fname.endswith(".xls") or fname.endswith(".csv"):
+        if fname.endswith(".csv"):
+            df = pd.read_csv(uploaded_file)
+        else:
+            df = pd.read_excel(uploaded_file)
+        
+        # Statistiche e anteprima testuale
+        buffer = io.StringIO()
+        df.info(buf=buffer)
+        schema_info = buffer.getvalue()
+        
+        sample_csv = df.head(50).to_csv(index=False)
+        summary = (
+            f"STRUTTURA DATI ({df.shape[0]} righe, {df.shape[1]} colonne):\n"
+            f"{schema_info}\n\n"
+            f"DESCRIZIONE STATISTICA:\n{df.describe(include='all').to_string()}\n\n"
+            f"CAMPIONE DATI (Prime 50 righe):\n{sample_csv}"
+        )
+        return {"type": "dataframe", "df": df, "text": summary, "info": f"Tabella con {df.shape[0]} righe e {df.shape[1]} colonne"}
+
+    # 4. Immagini (Visione Gemini)
+    elif fname.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        img_bytes = uploaded_file.getvalue()
+        b64_img = base64.b64encode(img_bytes).decode("utf-8")
+        mime = uploaded_file.type or "image/jpeg"
+        return {"type": "image", "b64": b64_img, "mime": mime, "info": f"Immagine ({fname})"}
+
+    else:
+        # File di testo generico
+        try:
+            txt = uploaded_file.getvalue().decode("utf-8")
+            return {"type": "text", "text": txt, "info": "File di Testo"}
+        except Exception:
+            return {"type": "unknown", "text": "", "info": "Formato non supportato"}
+
+# ==========================================================
+# CHIAMATE AI (GROQ, GEMINI E VISIONE)
+# ==========================================================
+def call_gemini_vision(b64_image, mime_type, prompt_text):
+    """Analisi visiva delle immagini tramite Gemini 2.5 Flash."""
+    for key in GEMINI_KEY_LIST:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_DEFAULT_MODEL}:generateContent?key={key}"
+            payload = {
+                "contents": [{
+                    "parts": [
+                        {"text": prompt_text},
+                        {"inlineData": {"mimeType": mime_type, "data": b64_image}}
+                    ]
+                }]
+            }
+            resp = requests.post(url, json=payload, timeout=25)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception:
+            continue
+    return "⚠️ Errore nell'analisi dell'immagine: chiavi Gemini non disponibili."
+
+def call_groq_api(messages, reasoning_effort="medium", temperature=1.0, max_tokens=2048):
+    for key in GROQ_KEY_LIST:
+        try:
+            client = Groq(api_key=key)
+            kwargs = {
+                "model": GROQ_DEFAULT_MODEL,
+                "messages": messages,
+                "temperature": temperature,
+                "max_completion_tokens": max_tokens,
+                "top_p": 1.0,
+            }
+            if "gpt-oss" in GROQ_DEFAULT_MODEL.lower():
+                kwargs["reasoning_effort"] = reasoning_effort
+
+            chat_completion = client.chat.completions.create(**kwargs)
+            choice = chat_completion.choices[0]
+            reasoning = getattr(getattr(choice, "message", None), "reasoning", "")
+            content = choice.message.content or ""
+            return {"content": content, "reasoning": reasoning, "engine": f"Groq ({GROQ_DEFAULT_MODEL})"}
+        except Exception:
+            continue
+    return None
+
+def call_gemini_api(prompt_text, system_instruction=""):
+    for key in GEMINI_KEY_LIST:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_DEFAULT_MODEL}:generateContent?key={key}"
+            payload = {
+                "contents": [{"parts": [{"text": prompt_text}]}],
+                "generationConfig": {"temperature": 0.7, "maxOutputTokens": 2048}
+            }
+            if system_instruction:
+                payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+            resp = requests.post(url, json=payload, timeout=20)
+            if resp.status_code == 200:
+                data = resp.json()
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                return {"content": text, "reasoning": "", "engine": f"Gemini ({GEMINI_DEFAULT_MODEL})"}
+        except Exception:
+            continue
+    return None
+
+def execute_ai_query(system_instruction, user_prompt, reasoning_effort="medium"):
+    full_system_instruction = system_instruction + build_memory_system_context()
+    messages = [
+        {"role": "system", "content": full_system_instruction},
+        {"role": "user", "content": user_prompt}
+    ]
+    res = call_groq_api(messages, reasoning_effort=reasoning_effort)
+    if res and res["content"].strip():
+        return res
+    res_gemini = call_gemini_api(user_prompt, full_system_instruction)
+    if res_gemini and res_gemini["content"].strip():
+        return res_gemini
+    return {"content": "⚠️ Connessione non riuscita su Groq e Gemini.", "reasoning": "", "engine": "None"}
+
+# ==========================================================
+# WEB SEARCH & LETTURA ARTICOLI
+# ==========================================================
+def extract_full_article_text(url: str, max_chars=4000) -> str:
+    try:
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        resp = requests.get(url, headers=headers, timeout=8)
+        if resp.status_code != 200: return ""
+        soup = bs4.BeautifulSoup(resp.text, "html.parser")
+        for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
             tag.decompose()
-
-        paragraphs = []
-        for p in soup.find_all("p"):
-            txt = re.sub(r"\s+", " ", p.get_text()).strip()
-            if len(txt) >= 60:
-                paragraphs.append(txt)
-
-        full_text = "\n".join(paragraphs)
-        return full_text[:max_chars].strip()
+        paragraphs = [p.get_text().strip() for p in soup.find_all("p") if len(p.get_text().strip()) > 35]
+        full_text = "\n\n".join(paragraphs)
+        return full_text[:max_chars] if len(full_text) > max_chars else full_text
     except Exception:
         return ""
 
-
-@st.cache_data(ttl=180, show_spinner=False)
-def search_web_and_news(query, search_mode="news", read_full_articles=True):
-    """Cerca su DuckDuckGo (Notizie + Web) e Google News, ed estrae il testo completo degli articoli."""
-    items = []
-    seen_links = set()
-
-    # 1. Ricerca diretta con DuckDuckGo (fornisce link diretti agli articoli veri!)
-    if DDGS_AVAILABLE:
+def search_web_and_news(query: str, search_mode="Web Completo", read_full_articles=False, max_results=4):
+    results = []
+    if search_mode == "Ultime Notizie (RSS)":
+        encoded_q = requests.utils.quote(query)
+        feed = feedparser.parse(f"https://news.google.com/rss/search?q={encoded_q}&hl=it&gl=IT&ceid=IT:it")
+        for entry in feed.entries[:max_results]:
+            body = extract_full_article_text(entry.link) if read_full_articles else ""
+            results.append({"title": entry.title, "link": entry.link, "snippet": entry.summary if hasattr(entry, "summary") else "", "full_text": body})
+    else:
         try:
             with DDGS() as ddgs:
-                if search_mode == "web":
-                    ddg_results = list(
-                        ddgs.text(query, region="it-it", max_results=6)
-                    )
-                    for r in ddg_results:
-                        link = str(r.get("href", "")).strip()
-                        title = clean_html(r.get("title", ""))
-                        body = clean_html(r.get("body", ""))
-                        if link and title and link not in seen_links:
-                            seen_links.add(link)
-                            items.append(
-                                {
-                                    "title": title,
-                                    "summary": body,
-                                    "link": link,
-                                    "source": "Ricerca Web",
-                                    "published": "Web",
-                                    "full_text": "",
-                                }
-                            )
-                else:
-                    ddg_news = list(
-                        ddgs.news(query, region="it-it", max_results=6)
-                    )
-                    for r in ddg_news:
-                        link = str(r.get("url", "")).strip()
-                        title = clean_html(r.get("title", ""))
-                        body = clean_html(r.get("body", ""))
-                        source = str(r.get("source", "News Web"))
-                        date = str(r.get("date", "Oggi"))[:16]
-                        if link and title and link not in seen_links:
-                            seen_links.add(link)
-                            items.append(
-                                {
-                                    "title": title,
-                                    "summary": body,
-                                    "link": link,
-                                    "source": source,
-                                    "published": date,
-                                    "full_text": "",
-                                }
-                            )
+                for r in ddgs.text(query, region="it-it", max_results=max_results):
+                    link = r.get("href", "")
+                    body = extract_full_article_text(link) if (read_full_articles and link) else ""
+                    results.append({"title": r.get("title", ""), "link": link, "snippet": r.get("body", ""), "full_text": body})
         except Exception:
             pass
+    return results
 
-    # 2. Integrazione / Fallback con Google News RSS
-    if len(items) < 5:
-        try:
-            res = requests.get(
-                "https://news.google.com/rss/search",
-                params={"q": query, "hl": "it", "gl": "IT", "ceid": "IT:it"},
-                headers={"User-Agent": "Mozilla/5.0"},
-                timeout=12,
-            )
-            if res.ok:
-                feed = feedparser.parse(res.content)
-                for entry in feed.entries[:6]:
-                    title = clean_html(entry.get("title", ""))
-                    summary = clean_html(entry.get("summary", ""))
-                    link = str(entry.get("link", "")).strip()
-                    src = entry.get("source", {})
-                    source = (
-                        src.get("title", "Google News")
-                        if hasattr(src, "get")
-                        else "Google News"
-                    )
-                    published = str(entry.get("published", "Oggi"))
+# ==========================================================
+# INTERFACCIA UTENTE PRINCIPALE
+# ==========================================================
+st.sidebar.title("⚡ Control Room PC")
 
-                    if title and link and link not in seen_links:
-                        seen_links.add(link)
-                        items.append(
-                            {
-                                "title": title,
-                                "summary": summary if summary != title else "",
-                                "link": link,
-                                "source": str(source),
-                                "published": published,
-                                "full_text": "",
-                            }
-                        )
-        except Exception:
-            pass
-
-    # 3. Lettura completa del testo dei primi 4 articoli diretti
-    if read_full_articles:
-        read_count = 0
-        for item in items:
-            if read_count >= 4:
-                break
-            extracted = extract_full_article_text(item["link"])
-            if extracted:
-                item["full_text"] = extracted
-                read_count += 1
-
-    return items[:7]
-
-
-# ---------- 5. AGENTI E COLLABORAZIONE ----------
-ORCHESTRATOR_SYSTEM = """
-Sei il Direttore di un sistema Multi-Agente. Analizza il messaggio dell'utente e restituisci SOLO un JSON valido:
-{
-  "intent": "reminder" | "news" | "web" | "chat",
-  "complex": true | false,
-  "search_query": "parole chiave da cercare se intent è news o web, altrimenti stringa vuota",
-  "reminder_task": "attività da ricordare se intent è reminder, altrimenti stringa vuota",
-  "reminder_iso": "YYYY-MM-DDTHH:MM nel fuso Europe/Rome se intent è reminder e l'ora è presente, altrimenti null",
-  "clarification": "domanda in italiano se manca l'orario del promemoria, altrimenti stringa vuota"
-}
-
-Regole:
-- "reminder": quando l'utente vuole essere avvisato a una certa ora o fissa un promemoria.
-- "news": quando chiede ultime notizie, attualità, sport, finanza o cosa succede oggi.
-- "web": quando chiede informazioni aggiornate da cercare su internet (prezzi, classifiche, siti, fatti recenti).
-- "chat": per domande normali, studio, codice, scrittura o ragionamento.
-"""
-
-REPORTER_SYSTEM = """
-Sei il 🕵️‍♂️ Giornalista Investigativo AI. Hai a disposizione non solo i titoli, ma anche il TESTO COMPLETO estratto dagli articoli web.
-Estrai tutti i fatti concreti, i numeri, i nomi e i dettagli importanti citando sempre le fonti con [1], [2], ecc.
-"""
-
-ANALYST_SYSTEM = """
-Sei il 🧠 Analista Capo (basato su GPT-OSS 120B). Il tuo compito è SPIEGARE in modo chiarissimo, approfondito e semplice i fatti estratti dagli articoli completi o risolvere il problema posto dall'utente.
-"""
-
-REVIEWER_SYSTEM = """
-Sei il ⚖️ Revisore Finale. Unisci i fatti dettagliati del Giornalista e la spiegazione dell'Analista in una risposta completa, ordinata, facile da leggere e verificata rispetto alle fonti [1], [2].
-"""
-
-CHAT_SYSTEM = """
-Sei un Assistente AI personale per PC estremamente intelligente, chiaro e diretto. Rispondi sempre in italiano.
-"""
-
-
-def run_router(user_text, preferred_provider):
-    now_str = datetime.now(ROME).strftime("%Y-%m-%d %H:%M (%A)")
-    prompt = f"Orario attuale (Europe/Rome): {now_str}\nMessaggio utente: {json.dumps(user_text, ensure_ascii=False)}"
-    raw, _ = ask_ai(
-        ORCHESTRATOR_SYSTEM,
-        prompt,
-        prefer=preferred_provider,
-        temperature=0.0,
-        reasoning_effort="low",
-    )
-    match = re.search(r"\{[\s\S]*\}", raw)
-    if not match:
-        return {"intent": "chat", "complex": False}
-    try:
-        return json.loads(match.group(0))
-    except Exception:
-        return {"intent": "chat", "complex": False}
-
-
-def run_news_collaboration(query, items, collaborate, reasoning_level):
-    evidence_blocks = []
-    full_read_count = 0
-
-    for i, it in enumerate(items, start=1):
-        if it.get("full_text"):
-            full_read_count += 1
-            content_part = (
-                f"TESTO COMPLETO ARTICOLO:\n{it['full_text']}"
-            )
-        else:
-            content_part = f"Riassunto: {it['summary']}"
-
-        evidence_blocks.append(
-            f"[{i}] Titolo: {it['title']}\nFonte: {it['source']} ({it['published']})\n{content_part}"
-        )
-
-    evidence = "\n\n---\n\n".join(evidence_blocks)
-
-    if collaborate:
-        rep_text, p1 = ask_ai(
-            REPORTER_SYSTEM,
-            f"Tema: {query}\n\nFonti e Articoli Completi:\n{evidence}",
-            prefer="gemini",
-            temperature=0.2,
-        )
-        ana_text, p2 = ask_ai(
-            ANALYST_SYSTEM,
-            f"Tema: {query}\n\nFonti:\n{evidence}\n\nFatti estratti dal Giornalista:\n{rep_text}",
-            prefer="groq",
-            temperature=0.5,
-            reasoning_effort=reasoning_level,
-        )
-        fin_text, p3 = ask_ai(
-            REVIEWER_SYSTEM,
-            f"Fonti:\n{evidence}\n\nGiornalista:\n{rep_text}\n\nAnalista:\n{ana_text}",
-            prefer="groq",
-            temperature=0.3,
-            reasoning_effort="medium",
-        )
-        badge = (
-            f"📄 {full_read_count} articoli completi letti · 🤝 Giornalista: {p1} · "
-            f"Analista: {p2} · Revisore: {p3}"
-        )
-        return rep_text, ana_text, fin_text, badge
-    else:
-        fin_text, p1 = ask_ai(
-            ANALYST_SYSTEM,
-            f"Tema: {query}\n\nFonti e Articoli Completi:\n{evidence}",
-            prefer="groq",
-            temperature=0.5,
-            reasoning_effort=reasoning_level,
-        )
-        badge = f"📄 {full_read_count} articoli completi letti · Spiegazione da {p1}"
-        return "", "", fin_text, badge
-
-
-# ---------- 6. BARRA LATERALE PC ----------
-if "messages" not in st.session_state:
-    st.session_state["messages"] = []
-if "pending_reminder" not in st.session_state:
-    st.session_state["pending_reminder"] = None
-if "news_result" not in st.session_state:
-    st.session_state["news_result"] = None
-
-with st.sidebar:
-    st.title("⚙️ Controllo AI")
-    st.caption(
-        f"Chiavi attive: **{len(GROQ_KEYS)} Groq** · **{len(GEMINI_KEYS)} Gemini**"
-    )
-
-    preferred_provider = st.selectbox(
-        "Cervello Predefinito",
-        options=["groq", "gemini"],
-        format_func=lambda x: "Groq (openai/gpt-oss-120b)"
-        if x == "groq"
-        else "Google (gemini-2.5-flash)",
-    )
-
-    reasoning_level = st.select_slider(
-        "Potenza Ragionamento (GPT-OSS 120B)",
-        options=["low", "medium", "high"],
-        value="medium",
-    )
-
-    read_full_toggle = st.checkbox(
-        "📄 Leggi testo completo degli articoli", value=True
-    )
-
-    force_team = st.checkbox(
-        "🤝 Collaborazione Team sempre attiva", value=False
-    )
-
-    st.divider()
-    st.subheader("⏰ Promemoria Attivi")
-
-    if st.button("🔄 Aggiorna"):
-        st.rerun()
-
-    rems = fetch_active_reminders()
-    if rems is None:
-        st.caption("Apps Script non ancora collegato.")
-    elif len(rems) == 0:
-        st.caption("Nessun promemoria in coda.")
-    else:
-        for r in rems:
-            due_raw = r.get("due_at", "")
-            try:
-                dt = datetime.fromisoformat(
-                    due_raw.replace("Z", "+00:00")
-                ).astimezone(ROME)
-                due_fmt = dt.strftime("%d/%m ore %H:%M")
-            except Exception:
-                due_fmt = due_raw
-
-            with st.container(border=True):
-                st.markdown(f"**{r['message']}**")
-                st.caption(f"📅 {due_fmt}")
-                if st.button("🗑️ Cancella", key=f"del_{r['id']}"):
-                    call_reminder_backend({"action": "delete", "id": r["id"]})
-                    st.rerun()
-
-    st.divider()
-    if st.button("🧹 Nuova Chat"):
-        st.session_state["messages"] = []
-        st.session_state["pending_reminder"] = None
-        st.rerun()
-
-
-# ---------- 7. INTERFACCIA PRINCIPALE ----------
-st.title("🖥️ Il Mio Team di AI Personale")
-
-tab_chat, tab_news = st.tabs(
-    [
-        "💬 Chat Unificata (Tuttofare, Promemoria, Web e News)",
-        "📰 Reparto Notizie & Lettura Articoli",
-    ]
+reasoning_choice = st.sidebar.select_slider(
+    "Profondità Reasoning (Groq):",
+    options=["low", "medium", "high"],
+    value="medium"
 )
 
-with tab_chat:
-    for m in st.session_state["messages"]:
-        with st.chat_message(m["role"]):
-            st.markdown(m["content"])
-            if m.get("meta"):
-                st.caption(m["meta"])
+# 1. PANNELLO MEMORIA
+with st.sidebar.expander(f"🧠 Memoria Permanente ({len(st.session_state.memories)})", expanded=False):
+    if st.session_state.memories:
+        for mem in st.session_state.memories:
+            c1, c2 = st.columns([5, 1])
+            c1.markdown(f"• **{mem.get('note')}**\n<small style='color:gray;'>{mem.get('date')}</small>", unsafe_allow_html=True)
+            if c2.button("🗑️", key=f"del_mem_{mem.get('id')}"):
+                delete_long_term_memory(mem.get('id'))
+                refresh_memories()
+                st.rerun()
+    else:
+        st.caption("Nessun ricordo salvato. Scrivi 'Ricordati che...' nella chat.")
 
-    user_prompt = st.chat_input(
-        "Chiedi qualsiasi cosa, cerca sul Web, chiedi notizie o imposta un promemoria..."
+    new_m = st.text_input("Aggiungi ricordo manuale:", key="new_m_input")
+    if st.button("➕ Salva Ricordo", key="btn_add_mem"):
+        if new_m.strip():
+            save_long_term_memory(new_m.strip())
+            refresh_memories()
+            st.rerun()
+
+# 2. PANNELLO PROMEMORIA
+with st.sidebar.expander("⏰ Promemoria Telegram", expanded=False):
+    rems = fetch_active_reminders()
+    if rems:
+        for r in rems:
+            c1, c2 = st.columns([4, 1])
+            c1.markdown(f"**{r.get('message')}**\n📅 `{r.get('due_time')}`")
+            if c2.button("🗑️", key=f"del_rem_{r.get('id')}"):
+                delete_reminder(r.get('id'))
+                st.rerun()
+    else:
+        st.caption("Nessun promemoria in attesa.")
+
+# ==========================================================
+# TABS PRINCIPALI DELL'APPLICAZIONE
+# ==========================================================
+tab_chat, tab_docs, tab_news, tab_team = st.tabs([
+    "💬 Chat & Assistente", 
+    "📁 Analisi File & Report", 
+    "🌐 Web Search & Articoli", 
+    "👥 Team Multi-Agente"
+])
+
+# ----------------------------------------------------------
+# TAB 1: CHAT UNIFICATA CON MEMORIA E PROMEMORIA
+# ----------------------------------------------------------
+with tab_chat:
+    st.subheader("Assistente PC con Memoria Permanente")
+    if "chat_messages" not in st.session_state:
+        st.session_state.chat_messages = []
+
+    for msg in st.session_state.chat_messages:
+        with st.chat_message(msg["role"]):
+            if msg.get("reasoning"):
+                with st.expander("💭 Processo logico", expanded=False):
+                    st.markdown(msg["reasoning"])
+            st.markdown(msg["content"])
+            if msg.get("engine"):
+                st.caption(f"⚡ `{msg['engine']}`")
+
+    user_query = st.chat_input("Scrivi un messaggio, chiedi un promemoria o di' 'Ricordati che...'")
+    if user_query:
+        st.session_state.chat_messages.append({"role": "user", "content": user_query})
+        with st.chat_message("user"):
+            st.markdown(user_query)
+
+        # Ricordo permanente
+        m_match = re.search(r"^(?:ricordati\s+che|memorizza\s+che|tieni\s+a\s+mente\s+che)\s+(.+)$", user_query.strip(), re.IGNORECASE)
+        if m_match:
+            fact = m_match.group(1).strip()
+            with st.spinner("Salvataggio memoria..."):
+                save_long_term_memory(fact)
+                refresh_memories()
+            reply = f"🧠 **Memorizzato nel tuo database su Google Drive:** *«{fact}»*."
+            with st.chat_message("assistant"): st.markdown(reply)
+            st.session_state.chat_messages.append({"role": "assistant", "content": reply, "engine": "Memory Storage"})
+            st.rerun()
+
+        # Promemoria
+        elif any(k in user_query.lower() for k in ["ricordami", "promemoria"]):
+            due_dt, task = parse_reminder_nlp(user_query)
+            if due_dt:
+                schedule_reminder(due_dt, task)
+                reply = f"⏰ **Promemoria salvato!**\n\n📌 **Attività:** {task}\n📅 **Scadenza:** `{due_dt.strftime('%d/%m/%Y alle %H:%M')}`\nNotifica su Telegram Desktop garantita."
+            else:
+                resp = execute_ai_query("Sei un assistente personale per PC.", user_query, reasoning_choice)
+                reply = resp["content"]
+            with st.chat_message("assistant"): st.markdown(reply)
+            st.session_state.chat_messages.append({"role": "assistant", "content": reply, "engine": "Reminder System"})
+        else:
+            with st.chat_message("assistant"):
+                with st.spinner("Elaborazione con reasoning..."):
+                    resp = execute_ai_query("Sei un assistente AI avanzato per PC con memoria permanente.", user_query, reasoning_choice)
+                    if resp.get("reasoning"):
+                        with st.expander("💭 Processo logico", expanded=False):
+                            st.markdown(resp["reasoning"])
+                    st.markdown(resp["content"])
+                    st.caption(f"⚡ `{resp['engine']}`")
+                    st.session_state.chat_messages.append(resp)
+
+# ----------------------------------------------------------
+# TAB 2: ANALISI DOCUMENTI (PDF, DOCX, EXCEL, IMG) + EXPORT
+# ----------------------------------------------------------
+with tab_docs:
+    st.subheader("📁 Analisi Documenti & File da PC")
+    st.markdown("Trascina o carica file **PDF, Word, Excel, CSV o Immagini** per interrogarli, analizzarli ed esportare il report.")
+
+    uploaded_file = st.file_uploader(
+        "Carica un file dal tuo PC:",
+        type=["pdf", "docx", "xlsx", "xls", "csv", "png", "jpg", "jpeg"],
+        key="doc_uploader"
     )
 
-    if user_prompt:
-        st.session_state["pending_reminder"] = None
-        st.session_state["messages"].append(
-            {"role": "user", "content": user_prompt}
-        )
-        with st.chat_message("user"):
-            st.markdown(user_prompt)
+    if uploaded_file:
+        parsed_data = parse_uploaded_file(uploaded_file)
+        st.info(f"📄 **File caricato:** `{uploaded_file.name}` ({parsed_data.get('info')})")
 
-        with st.chat_message("assistant"):
-            with st.spinner("Il Team AI sta lavorando..."):
-                try:
-                    route = run_router(user_prompt, preferred_provider)
-                    intent = route.get("intent", "chat")
+        # Se è un'immagine, mostrala in anteprima
+        if parsed_data["type"] == "image":
+            img = Image.open(uploaded_file)
+            st.image(img, caption="Anteprima Immagine", width=400)
+            img_prompt = st.text_area("Cosa vuoi che l'AI analizzi in questa immagine?", value="Descrivi in dettaglio il contenuto di questa immagine, estraendo tutto il testo, i dati numerici o i punti chiave visibili.")
+            
+            if st.button("🔍 Analizza Immagine con Visione AI", key="btn_analyze_img"):
+                with st.spinner("Gemini Vision sta esaminando l'immagine..."):
+                    img_result = call_gemini_vision(parsed_data["b64"], parsed_data["mime"], img_prompt)
+                st.markdown("### 👁️ Esito dell'Analisi Visiva")
+                st.markdown(img_result)
+                render_export_buttons(f"Analisi Immagine: {uploaded_file.name}", img_result, "img_exp")
 
-                    if intent == "reminder":
-                        task = str(route.get("reminder_task") or "").strip()
-                        iso_val = route.get("reminder_iso")
-                        clarif = str(route.get("clarification") or "").strip()
+        # Se è un file Excel / CSV, mostra tabella interattiva
+        elif parsed_data["type"] == "dataframe":
+            df = parsed_data["df"]
+            st.markdown("##### 📊 Anteprima Tabella Dati:")
+            st.dataframe(df.head(20), use_container_width=True)
+            
+            doc_task = st.text_area(
+                "Cosa vuoi sapere o calcolare su questi dati?",
+                value="Analizza questo dataset: sintetizza i trend principali, evidenzia eventuali anomalie e fornisci un riepilogo statistico e strategico."
+            )
+            if st.button("📊 Elabora Analisi Dati", key="btn_analyze_df"):
+                with st.spinner("Il modello sta esaminando le tabelle numeriche..."):
+                    prompt = f"DATI TABELLARI:\n{parsed_data['text']}\n\nOBIETTIVO UTENTE:\n{doc_task}"
+                    res_df = execute_ai_query("Sei un Senior Data Analyst esperto in Excel e modelli statistici.", prompt, reasoning_choice)
+                st.markdown("### 📈 Report Analitico Dati")
+                st.markdown(res_df["content"])
+                render_export_buttons(f"Analisi Dataset: {uploaded_file.name}", res_df["content"], "df_exp")
 
-                        if not iso_val or str(iso_val).lower() in {
-                            "null",
-                            "none",
-                            "",
-                        }:
-                            reply = clarif or (
-                                "Dimmi anche a che ora devo avvisarti! Esempio: "
-                                "*'Ricordami di chiamare Luca domani alle 16:00'*."
-                            )
-                            meta = "⏰ Segretario AI"
-                        else:
-                            due_dt = datetime.fromisoformat(
-                                str(iso_val).replace("Z", "+00:00")
-                            )
-                            if due_dt.tzinfo is None:
-                                due_dt = due_dt.replace(tzinfo=ROME)
-                            else:
-                                due_dt = due_dt.astimezone(ROME)
+        # Se è PDF, Word o Testo
+        elif parsed_data["type"] == "text":
+            with st.expander("👁️ Mostra testo estratto dal documento", expanded=False):
+                st.text_area("Estratto testo:", parsed_data["text"][:3000] + ("..." if len(parsed_data["text"]) > 3000 else ""), height=200)
 
-                            if due_dt <= datetime.now(ROME) + timedelta(
-                                seconds=45
-                            ):
-                                reply = "L'orario indicato è già passato o troppo vicino. Scegli almeno tra 1-2 minuti."
-                                meta = "⏰ Segretario AI"
-                            else:
-                                st.session_state["pending_reminder"] = {
-                                    "id": str(uuid.uuid4()),
-                                    "message": task or user_prompt,
-                                    "due_local": due_dt.isoformat(),
-                                }
-                                reply = (
-                                    f"Ho preparato il promemoria per il **{due_dt.strftime('%d/%m/%Y alle %H:%M')}**. "
-                                    "Premi **Conferma e Attiva** qui sotto!"
-                                )
-                                meta = "⏰ Segretario AI"
+            doc_task = st.text_area(
+                "Istruzioni di analisi sul documento:",
+                value="Fornisci una sintesi esecutiva dettagliata di questo documento, suddivisa per punti chiave, conclusioni e azioni operative consigliate."
+            )
+            if st.button("📑 Avvia Analisi Approfondita Documento", key="btn_analyze_doc"):
+                with st.spinner("Lettura del testo e composizione del documento in corso..."):
+                    prompt = f"CONTENUTO DOCUMENTO:\n{parsed_data['text'][:15000]}\n\nISTRUZIONI DI ANALISI:\n{doc_task}"
+                    res_doc = execute_ai_query("Sei un Consulente Esecutivo esperto nell'analisi e sintesi di contratti e documenti aziendali.", prompt, reasoning_choice)
+                st.markdown("### 📑 Report Esecutivo sul Documento")
+                st.markdown(res_doc["content"])
+                render_export_buttons(f"Analisi Documento: {uploaded_file.name}", res_doc["content"], "doc_exp")
 
-                    elif intent in {"news", "web"}:
-                        q = (
-                            str(route.get("search_query") or "").strip()
-                            or user_prompt
-                        )
-                        mode = "web" if intent == "web" else "news"
-                        items = search_web_and_news(
-                            q,
-                            search_mode=mode,
-                            read_full_articles=read_full_toggle,
-                        )
-                        if not items:
-                            reply = f"Non ho trovato risultati recenti su **{q}**."
-                            meta = "🕵️‍♂️ Giornalista AI"
-                        else:
-                            _, _, explanation, meta = run_news_collaboration(
-                                q, items, True, reasoning_level
-                            )
-                            links_md = "\n".join(
-                                f"- [{i}] [{it['title']}]({it['link']}) *({it['source']})*"
-                                + (
-                                    " — 📄 *Articolo completo letto*"
-                                    if it.get("full_text")
-                                    else ""
-                                )
-                                for i, it in enumerate(items[:6], start=1)
-                            )
-                            reply = f"### 🌐 Risultati approfonditi su: {q}\n\n{explanation}\n\n**Fonti lette in tempo reale:**\n{links_md}"
-
-                    else:
-                        history_txt = "\n".join(
-                            f"{'Utente' if x['role']=='user' else 'AI'}: {x['content'][:1000]}"
-                            for x in st.session_state["messages"][-8:-1]
-                        )
-                        full_prompt = f"Conversazione precedente:\n{history_txt or '(nessuna)'}\n\nRichiesta:\n{user_prompt}"
-
-                        if force_team or route.get("complex", False):
-                            draft, p1 = ask_ai(
-                                ANALYST_SYSTEM,
-                                full_prompt,
-                                prefer="groq",
-                                temperature=0.6,
-                                reasoning_effort=reasoning_level,
-                            )
-                            final_ans, p2 = ask_ai(
-                                REVIEWER_SYSTEM,
-                                f"Richiesta utente:\n{user_prompt}\n\nAnalisi di GPT-OSS 120B:\n{draft}",
-                                prefer="gemini",
-                                temperature=0.3,
-                            )
-                            reply = f"🤝 **Collaborazione GPT-OSS 120B + Gemini**\n\n{final_ans}"
-                            meta = f"Analista: {p1} · Revisore: {p2}"
-                        else:
-                            reply, p1 = ask_ai(
-                                CHAT_SYSTEM,
-                                full_prompt,
-                                prefer=preferred_provider,
-                                temperature=0.6,
-                                reasoning_effort=reasoning_level,
-                            )
-                            meta = f"Elaborato da {p1}"
-
-                except Exception as e:
-                    reply = "Errore nella chiamata AI. Controlla che le chiavi nei Secrets siano corrette."
-                    meta = f"Errore tecnico: {str(e)[:300]}"
-
-                st.markdown(reply)
-                st.caption(meta)
-                st.session_state["messages"].append(
-                    {"role": "assistant", "content": reply, "meta": meta}
-                )
-
-    pending = st.session_state.get("pending_reminder")
-    if pending:
-        due = datetime.fromisoformat(pending["due_local"]).astimezone(ROME)
-        with st.container(border=True):
-            st.subheader("⏰ Conferma il tuo Promemoria")
-            st.write(f"**Attività:** {pending['message']}")
-            st.write(f"**Quando:** {due.strftime('%d/%m/%Y alle %H:%M')}")
-            c1, c2 = st.columns(2)
-            with c1:
-                if st.button("✅ Conferma e Attiva", type="primary"):
-                    try:
-                        due_utc = (
-                            due.astimezone(timezone.utc)
-                            .isoformat()
-                            .replace("+00:00", "Z")
-                        )
-                        call_reminder_backend(
-                            {
-                                "action": "create",
-                                "id": pending["id"],
-                                "message": pending["message"],
-                                "due_at": due_utc,
-                            }
-                        )
-                        st.session_state["messages"].append(
-                            {
-                                "role": "assistant",
-                                "content": f"✅ Promemoria programmato per il **{due.strftime('%d/%m/%Y alle %H:%M')}**! Suonerà su Telegram Desktop.",
-                            }
-                        )
-                        st.session_state["pending_reminder"] = None
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Errore salvataggio: {e}")
-            with c2:
-                if st.button("❌ Annulla"):
-                    st.session_state["pending_reminder"] = None
-                    st.rerun()
-
-
-# ---------- 8. SCHEDA REPARTO NOTIZIE & RICERCA WEB ----------
+# ----------------------------------------------------------
+# TAB 3: WEB SEARCH & LETTORE INTEGRALE ARTICOLI + EXPORT
+# ----------------------------------------------------------
 with tab_news:
-    col1, col2, col3, col4 = st.columns([2, 2, 1, 1])
-    with col1:
-        cat = st.selectbox(
-            "Scegli il Reparto",
-            [
-                "Finanza e Mercati",
-                "Sport",
-                "Calcio Serie A",
-                "Tecnologia e AI",
-                "Scienza",
-                "Economia",
-                "Politica",
-                "Argomento Libero",
-            ],
-        )
-    with col2:
-        sub = st.text_input(
-            "Specifica argomento (opzionale)",
-            placeholder="Es. Juventus, Azioni Nvidia, Tennis...",
-        )
-    with col3:
-        search_type = st.selectbox(
-            "Modalità",
-            options=["news", "web"],
-            format_func=lambda x: "📰 Notizie"
-            if x == "news"
-            else "🌐 Tutto il Web",
-        )
-    with col4:
-        st.write("")
-        st.write("")
-        collab_news = st.checkbox("🤝 Squadra AI", value=True)
+    st.subheader("🌐 Ricerca Notizie & Web con Analisi Integrale Articoli")
+    c_q, c_m, c_b = st.columns([4, 2, 2])
+    search_q = c_q.text_input("Argomento da cercare:", placeholder="es. Ultime scoperte intelligenza artificiale 2025")
+    search_mode = c_m.selectbox("Modalità:", ["Web Completo", "Ultime Notizie (RSS)"])
+    read_full = st.checkbox("📖 Leggi testo integrale articoli (Web Scraper)", value=True)
 
-    if st.button(
-        "🔍 Cerca, Leggi gli Articoli Completi e Spiega", type="primary"
-    ):
-        query = (
-            sub.strip()
-            if cat == "Argomento Libero"
-            else f"{cat} {sub.strip()}".strip()
-        )
-        if not query:
-            st.warning("Scrivi un argomento da cercare.")
-        else:
-            with st.spinner(
-                "Cerco sul web, apro gli articoli completi e attivo la squadra AI..."
-            ):
-                try:
-                    items = search_web_and_news(
-                        query,
-                        search_mode=search_type,
-                        read_full_articles=read_full_toggle,
-                    )
-                    if not items:
-                        st.warning("Nessun risultato trovato.")
-                    else:
-                        rep, ana, fin, badge = run_news_collaboration(
-                            query, items, collab_news, reasoning_level
-                        )
-                        st.session_state["news_result"] = {
-                            "query": query,
-                            "items": items,
-                            "rep": rep,
-                            "ana": ana,
-                            "fin": fin,
-                            "badge": badge,
-                        }
-                except Exception as e:
-                    st.error(f"Errore: {e}")
+    if c_b.button("🔍 Cerca sul Web", use_container_width=True):
+        if search_q.strip():
+            with st.spinner("Ricerca e download fonti web..."):
+                s_data = search_web_and_news(search_q, search_mode=search_mode, read_full_articles=read_full, max_results=4)
+            if s_data:
+                with st.expander("📑 Fonti e link trovati", expanded=False):
+                    for idx, s in enumerate(s_data, 1):
+                        st.markdown(f"**{idx}. [{s['title']}]({s['link']})**")
+                        if s.get("full_text"):
+                            st.caption(f"Articolo estratto: {len(s['full_text'])} caratteri")
+                
+                with st.spinner("Composizione del Report di Rassegna..."):
+                    blocks = [f"TITOLO: {s['title']}\nFONTE: {s['link']}\nTESTO:\n{s.get('full_text') or s.get('snippet')}" for s in s_data]
+                    analyst_prompt = f"Argomento cercato: '{search_q}'.\n\nFonti raccolte:\n" + "\n---\n".join(blocks) + "\n\nCrea un report informativo professionale e dettagliato citando le fonti."
+                    news_res = execute_ai_query("Sei un Analista Informativo Senior.", analyst_prompt, reasoning_choice)
+                
+                st.markdown("### 📊 Report Informativo dal Web")
+                st.markdown(news_res["content"])
+                render_export_buttons(f"Rassegna Web: {search_q}", news_res["content"], "web_exp")
+            else:
+                st.warning("Nessun risultato trovato.")
 
-    res = st.session_state.get("news_result")
-    if res:
-        st.subheader(f"📌 Spiegazione Completa: {res['query']}")
-        st.markdown(res["fin"])
-        st.caption(res["badge"])
+# ----------------------------------------------------------
+# TAB 4: TEAM MULTI-AGENTE + EXPORT
+# ----------------------------------------------------------
+with tab_team:
+    st.subheader("👥 Collaborazione Multi-Agente (Reporter, Analyst, Reviewer)")
+    team_task = st.text_area("Compito per il Team:", placeholder="es. Strategia di automazione per il lavoro d'ufficio")
+    if st.button("🚀 Avvia Collaborazione Team", use_container_width=True):
+        if team_task.strip():
+            with st.status("1. Reporter all'opera...") as s1:
+                res1 = execute_ai_query("Sei il Reporter. Esplora il tema e definisci i punti chiave.", team_task, reasoning_choice)
+                s1.update(label="1. Panoramica del Reporter completata!", state="complete")
+            st.markdown("#### 📝 Panoramica del Reporter")
+            st.markdown(res1["content"])
 
-        if res.get("rep") or res.get("ana"):
-            with st.expander(
-                "🔍 Guarda come hanno collaborato il Giornalista (Gemini) e l'Analista (GPT-OSS 120B)"
-            ):
-                st.markdown("#### 🕵️‍♂️ Fatti estratti dagli articoli completi")
-                st.markdown(res["rep"])
-                st.markdown(
-                    "#### 🧠 Analisi approfondita di OpenAI GPT-OSS 120B"
-                )
-                st.markdown(res["ana"])
+            with st.status("2. Analyst all'opera...") as s2:
+                res2 = execute_ai_query("Sei il Senior Analyst. Approfondisci tecnicamente la proposta del reporter.", res1["content"], reasoning_choice)
+                s2.update(label="2. Analisi Tecnica completata!", state="complete")
+            st.markdown("#### ⚙️ Analisi Tecnica dell'Analyst")
+            st.markdown(res2["content"])
 
-        st.markdown("#### 🔗 Fonti e Testo Letto")
-        for i, it in enumerate(res["items"], start=1):
-            with st.container(border=True):
-                badge_read = (
-                    " · 📄 **Articolo completo letto dall'AI**"
-                    if it.get("full_text")
-                    else " · 📝 *Riassunto letto*"
-                )
-                st.markdown(f"**[{i}] {it['title']}**")
-                st.caption(f"{it['source']} · {it['published']}{badge_read}")
-                if it.get("full_text"):
-                    with st.expander("Leggi il testo estratto dall'articolo"):
-                        st.write(it["full_text"])
-                st.link_button("Apri sito originale", it["link"])
+            with st.status("3. Reviewer all'opera...") as s3:
+                res3 = execute_ai_query("Sei il Reviewer. Esamina criticamente, correggi debolezze ed emetti il verdetto finale operativo.", res2["content"], reasoning_choice)
+                s3.update(label="3. Verdetto finale pronto!", state="complete")
+            st.markdown("#### 🎯 Verdetto Finale del Reviewer")
+            st.markdown(res3["content"])
+
+            full_team_dossier = (
+                f"OBIETTIVO INIZIALE:\n{team_task}\n\n"
+                f"1. RAPPORTO REPORTER:\n{res1['content']}\n\n"
+                f"2. ANALISI TECNICA ANALYST:\n{res2['content']}\n\n"
+                f"3. VERDETTO FINALE REVIEWER:\n{res3['content']}"
+            )
+            render_export_buttons(f"Dossier Multi-Agente: {team_task[:35]}", full_team_dossier, "team_exp")
