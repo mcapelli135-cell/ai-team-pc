@@ -1,9 +1,12 @@
 import os
 import re
+import sys
 import json
 import io
+import traceback
 import requests
 import feedparser
+import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
 import dateparser
@@ -15,6 +18,9 @@ from pypdf import PdfReader
 from docx import Document
 from fpdf import FPDF
 import plotly.graph_objects as go
+import plotly.express as px
+import matplotlib.pyplot as plt
+import seaborn as sns
 import yfinance as yf
 from youtube_transcript_api import YouTubeTranscriptApi
 from PIL import Image
@@ -72,17 +78,17 @@ st.markdown("""
         color: #ECEBE8;
     }
 
-    .swot-box {
-        background: #1F1E1B;
-        border-radius: 10px;
-        padding: 16px;
-        margin-bottom: 12px;
-        min-height: 200px;
+    .terminal-output {
+        background: #0E0E0D;
+        border: 1px solid #2B2A27;
+        border-radius: 8px;
+        padding: 14px;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 13px;
+        color: #7EC699;
+        white-space: pre-wrap;
+        margin-top: 10px;
     }
-    .swot-s { border-left: 4px solid #26A69A; }
-    .swot-w { border-left: 4px solid #EF5350; }
-    .swot-o { border-left: 4px solid #D97757; }
-    .swot-t { border-left: 4px solid #AB47BC; }
 
     [data-testid="stChatMessage"] {
         background-color: #1B1A17 !important;
@@ -241,7 +247,7 @@ def call_llm(messages, preferred_engine="Auto", reasoning_effort="medium", temp=
                 last_err = e
                 continue
 
-    return f"Errore nella generazione: tutti i motori AI hanno fallito. Dettaglio: {last_err}", "", "Fallito"
+    return f"Errore generazione: tutti i motori AI hanno fallito. Dettaglio: {last_err}", "", "Fallito"
 
 # ---------------------------------------------------------
 # INTERAZIONE GOOGLE APPS SCRIPT (PROMEMORIA & MEMORIA)
@@ -308,6 +314,69 @@ def create_docx(title, text):
     return bio.getvalue()
 
 # ---------------------------------------------------------
+# ESECUZIONE LIVE CODICE PYTHON (CODE INTERPRETER)
+# ---------------------------------------------------------
+def execute_python_code(code_str, dataset_df=None):
+    """Esegue codice Python in ambiente controllato catturando stdout, stderr e figure Matplotlib."""
+    # Imposta tema scuro Claude per matplotlib
+    plt.style.use('dark_background')
+    plt.rcParams['figure.facecolor'] = '#1B1A17'
+    plt.rcParams['axes.facecolor'] = '#141413'
+    plt.rcParams['text.color'] = '#ECEBE8'
+    plt.rcParams['axes.labelcolor'] = '#ECEBE8'
+    plt.rcParams['xtick.color'] = '#A3A199'
+    plt.rcParams['ytick.color'] = '#A3A199'
+    plt.rcParams['grid.color'] = '#2B2A27'
+
+    old_stdout = sys.stdout
+    old_stderr = sys.stderr
+    redirected_output = io.StringIO()
+    redirected_error = io.StringIO()
+    sys.stdout = redirected_output
+    sys.stderr = redirected_error
+
+    exec_globals = {
+        "np": np,
+        "pd": pd,
+        "plt": plt,
+        "sns": sns,
+        "px": px,
+        "go": go,
+        "datetime": datetime,
+        "timedelta": timedelta,
+        "df": dataset_df
+    }
+
+    figs = []
+    error_msg = None
+
+    try:
+        # Pulisce eventuali figure precedenti
+        plt.close('all')
+        
+        # Pulizia stringa da eventuali tag markdown
+        clean_code = re.sub(r"^```python\s*", "", code_str, flags=re.MULTILINE)
+        clean_code = re.sub(r"^```\s*$", "", clean_code, flags=re.MULTILINE)
+
+        exec(clean_code, exec_globals)
+
+        # Recupera tutte le figure aperte da matplotlib
+        fig_nums = plt.get_fignums()
+        for i in fig_nums:
+            figs.append(plt.figure(i))
+
+    except Exception as e:
+        error_msg = traceback.format_exc()
+    finally:
+        sys.stdout = old_stdout
+        sys.stderr = old_stderr
+
+    stdout_text = redirected_output.getvalue()
+    stderr_text = redirected_error.getvalue()
+
+    return stdout_text, stderr_text, figs, error_msg
+
+# ---------------------------------------------------------
 # SIDEBAR
 # ---------------------------------------------------------
 with st.sidebar:
@@ -365,10 +434,11 @@ with st.sidebar:
             st.caption("Nessuna nota registrata.")
 
 # ---------------------------------------------------------
-# TABS PRINCIPALI
+# TABS PRINCIPALI WORKSTATION
 # ---------------------------------------------------------
 tabs = st.tabs([
     "💬 Chat Assistente",
+    "💻 Python Data Studio",
     "🎯 Competitor Radar & SWOT",
     "📈 Mercati Live",
     "📄 Analisi File & Report",
@@ -393,7 +463,7 @@ with tabs[0]:
             if msg.get("engine"):
                 st.caption(f"⚡ Generato con: {msg['engine']}")
 
-    if user_prompt := st.chat_input("Scrivi un messaggio... (es. 'Ricordami tra 10 minuti di inviare la mail')"):
+    if user_prompt := st.chat_input("Scrivi un messaggio... (es. 'Ricordami tra 10 minuti di spegnere il forno')"):
         st.session_state.messages.append({"role": "user", "content": user_prompt})
         with st.chat_message("user"):
             st.markdown(user_prompt)
@@ -438,9 +508,139 @@ with tabs[0]:
             })
 
 # ---------------------------------------------------------
-# TAB 2: COMPETITOR RADAR & SWOT ANALYSIS (POTENZIAMENTO 18)
+# TAB 2: CODE INTERPRETER & PYTHON DATA STUDIO (POTENZIAMENTO 1)
 # ---------------------------------------------------------
 with tabs[1]:
+    st.markdown("### 💻 Python Data Studio & Code Interpreter Live")
+    st.caption("Esegui calcoli complessi, simulazioni statistiche e genera grafici interattivi eseguendo vero codice Python nel browser.")
+
+    # Opzioni Dataset
+    col_u1, col_u2 = st.columns([2, 1])
+    with col_u1:
+        data_file = st.file_uploader("Carica Dataset (CSV o Excel) [Opzionale]:", type=["csv", "xlsx"])
+    with col_u2:
+        st.markdown("<div style='padding-top: 25px;'>", unsafe_allow_html=True)
+        demo_btn = st.button("🎲 Carica Dataset Demo (Vendite)")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    loaded_df = None
+    if demo_btn:
+        # Genera dati di vendita fittizi
+        np.random.seed(42)
+        mesi = ["Gen", "Feb", "Mar", "Apr", "Mag", "Giu", "Lug", "Ago", "Set", "Ott", "Nov", "Dic"]
+        loaded_df = pd.DataFrame({
+            "Mese": mesi,
+            "Fatturato": np.random.randint(15000, 45000, size=12),
+            "Spese_Marketing": np.random.randint(3000, 12000, size=12),
+            "Nuovi_Clienti": np.random.randint(120, 500, size=12)
+        })
+        st.session_state.data_studio_df = loaded_df
+    elif data_file is not None:
+        if data_file.name.endswith(".csv"):
+            loaded_df = pd.read_csv(data_file)
+        else:
+            loaded_df = pd.read_excel(data_file)
+        st.session_state.data_studio_df = loaded_df
+    elif "data_studio_df" in st.session_state:
+        loaded_df = st.session_state.data_studio_df
+
+    if loaded_df is not None:
+        with st.expander("👁️ Anteprima Dati Caricati (Variabile 'df')", expanded=False):
+            st.dataframe(loaded_df.head(10), use_container_width=True)
+            st.caption(f"Righe: {loaded_df.shape[0]} | Colonne: {', '.join(loaded_df.columns)}")
+
+    # Scelta Modalità
+    studio_mode = st.radio("Modalità di lavoro:", ["🤖 Modalità AI (Genera ed Esegui da prompt)", "📝 Modalità Script Diretto (Scrivi codice Python)"], horizontal=True)
+
+    if studio_mode == "🤖 Modalità AI (Genera ed Esegui da prompt)":
+        user_ai_task = st.text_area(
+            "Cosa vuoi calcolare o visualizzare?",
+            value="Analizza il fatturato e le spese di marketing: calcola la correlazione e disegna un grafico a dispersione con linea di tendenza usando matplotlib o seaborn.",
+            height=90
+        )
+        if st.button("🚀 Esegui con AI", type="primary"):
+            with st.spinner("L'AI sta scrivendo ed eseguendo il codice Python..."):
+                schema_info = ""
+                if loaded_df is not None:
+                    schema_info = f"\nLa variabile 'df' è già definita e contiene queste colonne: {list(loaded_df.columns)}.\nPrime 3 righe:\n{loaded_df.head(3).to_string()}"
+
+                code_gen_prompt = f"""Sei un Python Data Scientist senior ed esecutore di codice.
+L'utente richiede questo task: "{user_ai_task}"
+{schema_info}
+
+Scrivi SOLO ed ESCLUSIVAMENTE il codice Python eseguibile. 
+Regole:
+1. Non includere spiegazioni a parole, markdown o commenti introduttivi. Solo blocco Python.
+2. Puoi usare: numpy as np, pandas as pd, matplotlib.pyplot as plt, seaborn as sns.
+3. Se devi mostrare grafici, usa plt.plot(), plt.scatter(), sns... e termina con plt.tight_layout(). NON usare plt.show().
+4. Se devi stampare numeri o conclusioni, usa print().
+5. Se 'df' non esiste nel prompt, crea tu dati fittizi realistici."""
+
+                gen_code, _, _ = call_llm([{"role": "user", "content": code_gen_prompt}], preferred_engine=engine_choice, temp=0.2)
+                
+                # Pulizia del codice
+                clean_py = re.sub(r"^```python\s*", "", gen_code, flags=re.MULTILINE)
+                clean_py = re.sub(r"^```\s*$", "", clean_py, flags=re.MULTILINE).strip()
+
+                st.markdown("#### Codice Generato:")
+                st.code(clean_py, language="python")
+
+                stdout_out, stderr_out, figures, error = execute_python_code(clean_py, loaded_df)
+
+                if error:
+                    st.error(f"Errore di esecuzione:\n{error}")
+                else:
+                    if stdout_out:
+                        st.markdown("#### Output Console:")
+                        st.markdown(f"<div class='terminal-output'>{stdout_out}</div>", unsafe_allow_html=True)
+                    if figures:
+                        st.markdown("#### Grafici Elaborati:")
+                        for fig in figures:
+                            st.pyplot(fig)
+                            plt.close(fig)
+
+    else:
+        default_script = """# Scrivi qui il tuo script Python
+# Le librerie np, pd, plt, sns sono già importate
+# Se hai caricato un file, è disponibile nella variabile 'df'
+
+print("=== REPORT RAPIDO DATI ===")
+if df is not None:
+    print(df.describe())
+    
+    plt.figure(figsize=(9, 4.5))
+    plt.plot(df.iloc[:, 0], df.iloc[:, 1], marker='o', color='#D97757', linewidth=2)
+    plt.title(f"Andamento {df.columns[1]}", fontsize=13)
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+else:
+    print("Nessun dataset caricato. Crea o calcola i tuoi dati:")
+    x = np.linspace(0, 10, 100)
+    y = np.sin(x)
+    plt.figure(figsize=(9, 4.5))
+    plt.plot(x, y, color='#D97757')
+    plt.title("Onda Sinusoidale Demo")
+    plt.tight_layout()
+"""
+        code_input = st.text_area("Editor di Codice Python:", value=default_script, height=220)
+        if st.button("▶️ Esegui Script", type="primary"):
+            stdout_out, stderr_out, figures, error = execute_python_code(code_input, loaded_df)
+            if error:
+                st.error(f"Errore:\n{error}")
+            else:
+                if stdout_out:
+                    st.markdown("#### Output Console:")
+                    st.markdown(f"<div class='terminal-output'>{stdout_out}</div>", unsafe_allow_html=True)
+                if figures:
+                    st.markdown("#### Grafici Elaborati:")
+                    for fig in figures:
+                        st.pyplot(fig)
+                        plt.close(fig)
+
+# ---------------------------------------------------------
+# TAB 3: COMPETITOR RADAR & SWOT ANALYSIS (POTENZIAMENTO 18)
+# ---------------------------------------------------------
+with tabs[2]:
     st.markdown("### 🎯 Competitor Radar & Analisi Strategica di Mercato")
     st.caption("Conduci un'indagine comparativa approfondita con Web Scraping in tempo reale e Matrice SWOT.")
 
@@ -485,21 +685,21 @@ Dati raccolti dal Web in tempo reale:
 {gathered_intel[:8000]}
 
 Redigi un'indagine formale e dettagliata divisa esattamente in questi punti:
-1. **Sintesi del Posizionamento**: chi sono i due player, chi è il loro target ideale e qual è il modello di business/prezzo.
-2. **Tabella Comparativa**: con colonne [Dimensione, {player_a}, {player_b}] per Feature chiave, Prezzo, Facilità d'uso, Punti critici.
+1. **Sintesi del Posizionamento**: chi sono i due player, target ideale e modello di business/prezzo.
+2. **Tabella Comparativa**: colonne [Dimensione, {player_a}, {player_b}] per Feature chiave, Prezzo, Facilità d'uso, Punti critici.
 3. **Matrice SWOT di {player_a}**:
    - Punti di Forza (Strengths)
    - Debolezze (Weaknesses)
-   - Opportunità di Mercato (Opportunities)
-   - Minacce della Concorrenza (Threats)
+   - Opportunità (Opportunities)
+   - Minacce (Threats)
 4. **Matrice SWOT di {player_b}**:
    - Punti di Forza (Strengths)
    - Debolezze (Weaknesses)
-   - Opportunità di Mercato (Opportunities)
-   - Minacce della Concorrenza (Threats)
-5. **Strategic Gap Analysis & Verdetto Operativo**: dove {player_a} vince nettamente, dove perde, e quale mossa strategica dovrebbe attuare per conquistare quote di mercato.
+   - Opportunità (Opportunities)
+   - Minacce (Threats)
+5. **Strategic Gap Analysis & Verdetto Operativo**: dove vince l'uno o l'altro e la raccomandazione strategica.
 
-Usa uno stile asciutto, rigoroso, chiaro ed estremamente professionale."""
+Stile asciutto, rigoroso ed estremamente professionale."""
 
                 swot_report, thinking, eng = call_llm(
                     [{"role": "user", "content": swot_prompt}],
@@ -508,10 +708,8 @@ Usa uno stile asciutto, rigoroso, chiaro ed estremamente professionale."""
                 )
                 status.update(label="Analisi completata con successo!", state="complete")
 
-            # Visualizzazione Report
             st.markdown(f"<div class='claude-card'>{swot_report}</div>", unsafe_allow_html=True)
 
-            # Download Dossier
             col_d1, col_d2 = st.columns(2)
             with col_d1:
                 pdf_data = create_pdf(f"Competitor Radar: {player_a} vs {player_b}", swot_report)
@@ -531,9 +729,9 @@ Usa uno stile asciutto, rigoroso, chiaro ed estremamente professionale."""
                 )
 
 # ---------------------------------------------------------
-# TAB 3: MERCATI LIVE & DATI FINANZIARI
+# TAB 4: MERCATI LIVE & DATI FINANZIARI
 # ---------------------------------------------------------
-with tabs[2]:
+with tabs[3]:
     st.markdown("### 📈 Live Financial Canvas & Analisi Quantitativa")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 1])
     with col_t1:
@@ -589,9 +787,9 @@ with tabs[2]:
                 st.error(f"Errore dati di mercato: {e}")
 
 # ---------------------------------------------------------
-# TAB 4: ANALISI FILE & REPORT
+# TAB 5: ANALISI FILE & REPORT
 # ---------------------------------------------------------
-with tabs[3]:
+with tabs[4]:
     st.markdown("### 📄 Analisi File & Document Generator")
     uploaded_file = st.file_uploader("Carica PDF, Word (.docx), Excel/CSV o Immagine", type=["pdf", "docx", "csv", "xlsx", "png", "jpg", "jpeg"])
     
@@ -648,9 +846,9 @@ with tabs[3]:
                     st.download_button("📥 Scarica Report DOCX", data=docx_data, file_name=f"Report_{fname}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 # ---------------------------------------------------------
-# TAB 5: VIDEO INTELLIGENCE
+# TAB 6: VIDEO INTELLIGENCE
 # ---------------------------------------------------------
-with tabs[4]:
+with tabs[5]:
     st.markdown("### 🎥 YouTube Intelligence & Trascrizione")
     yt_url = st.text_input("Incolla link YouTube:")
 
@@ -680,9 +878,9 @@ with tabs[4]:
                         st.error(f"Impossibile scaricare i sottotitoli: {e}")
 
 # ---------------------------------------------------------
-# TAB 6: WEB SEARCH & DOSSIER
+# TAB 7: WEB SEARCH & DOSSIER
 # ---------------------------------------------------------
-with tabs[5]:
+with tabs[6]:
     st.markdown("### 🌐 Web Search & Dossier Sintetico")
     search_query = st.text_input("Cosa vuoi cercare sul Web?", value="Ultime novità intelligenza artificiale 2025")
     
@@ -706,9 +904,9 @@ with tabs[5]:
                 st.error(f"Errore ricerca: {e}")
 
 # ---------------------------------------------------------
-# TAB 7: TEAM MULTI-AGENTE
+# TAB 8: TEAM MULTI-AGENTE
 # ---------------------------------------------------------
-with tabs[6]:
+with tabs[7]:
     st.markdown("### 👥 Team Collaborativo Multi-Agente")
     mission = st.text_area("Missione del Team AI:", value="Crea una strategia operativa per investire nella transizione energetica per i prossimi 3 anni.")
 
