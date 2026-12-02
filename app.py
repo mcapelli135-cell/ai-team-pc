@@ -9,6 +9,8 @@ import dateparser
 import feedparser
 import bs4
 import pandas as pd
+import plotly.graph_objects as go
+import yfinance as yf
 from pypdf import PdfReader
 import docx
 from fpdf import FPDF
@@ -135,33 +137,27 @@ def parse_reminder_nlp(text: str):
     return dt, msg_part if msg_part else clean_text
 
 # ==========================================================
-# GENERAZIONE REPORT: EXPORT IN PDF & WORD (.DOCX)
+# REPORT EXPORTER (PDF & WORD)
 # ==========================================================
 def create_pdf_report(title: str, text_content: str) -> bytes:
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
-    
     pdf.set_font("Helvetica", style="B", size=18)
     pdf.cell(0, 12, "AI Workspace - Executive Report", new_x="LMARGIN", new_y="NEXT", align="C")
-    
     pdf.set_font("Helvetica", style="B", size=13)
     pdf.set_text_color(40, 40, 120)
     pdf.multi_cell(0, 8, f"Oggetto: {title}", new_x="LMARGIN", new_y="NEXT")
-    
     pdf.set_font("Helvetica", style="I", size=9)
     pdf.set_text_color(100, 100, 100)
     now_str = datetime.datetime.now().strftime("%d/%m/%Y ore %H:%M")
-    pdf.cell(0, 6, f"Data generazione: {now_str} | Sistema Multi-Agente PC", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, f"Data: {now_str} | AI Workspace PC", new_x="LMARGIN", new_y="NEXT")
     pdf.ln(5)
-    
     pdf.set_draw_color(200, 200, 200)
     pdf.line(10, pdf.get_y(), 200, pdf.get_y())
     pdf.ln(6)
-    
     pdf.set_font("Helvetica", size=10)
     pdf.set_text_color(20, 20, 20)
-    
     clean_body = text_content.replace("’", "'").replace("“", '"').replace("”", '"').replace("–", "-")
     clean_body = re.sub(r"[^\x00-\xFF]", " ", clean_body)
     pdf.multi_cell(0, 6, clean_body)
@@ -175,11 +171,9 @@ def create_docx_report(title: str, text_content: str) -> io.BytesIO:
     p_meta = doc.add_paragraph(f"Generato il: {now_str} tramite AI Workspace PC")
     p_meta.runs[0].font.italic = True
     doc.add_heading("Contenuto Analitico", level=1)
-    
     for p in text_content.split("\n\n"):
         if p.strip():
             doc.add_paragraph(p.strip())
-            
     bio = io.BytesIO()
     doc.save(bio)
     bio.seek(0)
@@ -217,117 +211,8 @@ def render_export_buttons(title: str, content: str, unique_key: str):
         col_docx.caption(f"Word non disponibile: {e}")
 
 # ==========================================================
-# POTENZIAMENTO 4: YOUTUBE & VIDEO INTELLIGENCE
+# CHIAMATE AI (MOTORI SELEZIONABILI: GROQ, GEMINI, IBRIDO)
 # ==========================================================
-def extract_youtube_video_id(url: str):
-    """Estrae l'ID univoco di 11 caratteri da qualsiasi link YouTube."""
-    pattern = r"(?:v=|\/|youtu\.be\/|embed\/)([0-9A-Za-z_-]{11})"
-    match = re.search(pattern, url.strip())
-    return match.group(1) if match else None
-
-def get_youtube_transcript_with_timestamps(video_id: str):
-    """Scarica la trascrizione completa del video con indicazione dei minuti e secondi."""
-    try:
-        transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
-        # Prova a prendere italiano o inglese, manuale o auto-generato
-        try:
-            transcript = transcript_list.find_transcript(['it', 'en', 'es', 'fr', 'de'])
-        except Exception:
-            transcript = transcript_list.find_generated_transcript(['it', 'en', 'es', 'fr', 'de'])
-            
-        data = transcript.fetch()
-        formatted_lines = []
-        for entry in data:
-            start_sec = int(entry.get('start', 0))
-            minutes = start_sec // 60
-            seconds = start_sec % 60
-            time_str = f"{minutes:02d}:{seconds:02d}"
-            text = entry.get('text', '').strip()
-            formatted_lines.append(f"[{time_str}] {text}")
-        return "\n".join(formatted_lines), None
-    except Exception as e:
-        # Fallback diretto con get_transcript
-        try:
-            data = YouTubeTranscriptApi.get_transcript(video_id, languages=['it', 'en'])
-            formatted_lines = []
-            for entry in data:
-                start_sec = int(entry.get('start', 0))
-                minutes = start_sec // 60
-                seconds = start_sec % 60
-                time_str = f"{minutes:02d}:{seconds:02d}"
-                text = entry.get('text', '').strip()
-                formatted_lines.append(f"[{time_str}] {text}")
-            return "\n".join(formatted_lines), None
-        except Exception as err:
-            return None, f"Trascrizione non disponibile per questo video (potrebbe avere i sottotitoli disabilitati dall'autore). Dettagli: {err}"
-
-# ==========================================================
-# PARSER PER FILE E DOCUMENTI (PDF, WORD, EXCEL, IMG)
-# ==========================================================
-def parse_uploaded_file(uploaded_file):
-    fname = uploaded_file.name.lower()
-    if fname.endswith(".pdf"):
-        reader = PdfReader(uploaded_file)
-        full_text = []
-        for idx, page in enumerate(reader.pages):
-            txt = page.extract_text()
-            if txt:
-                full_text.append(f"--- Pagina {idx+1} ---\n{txt}")
-        return {"type": "text", "text": "\n\n".join(full_text), "info": f"PDF con {len(reader.pages)} pagine"}
-
-    elif fname.endswith(".docx"):
-        doc = docx.Document(uploaded_file)
-        full_text = [p.text for p in doc.paragraphs if p.text.strip()]
-        return {"type": "text", "text": "\n\n".join(full_text), "info": f"Documento Word con {len(full_text)} paragrafi"}
-
-    elif fname.endswith((".xlsx", ".xls", ".csv")):
-        df = pd.read_csv(uploaded_file) if fname.endswith(".csv") else pd.read_excel(uploaded_file)
-        buffer = io.StringIO()
-        df.info(buf=buffer)
-        schema_info = buffer.getvalue()
-        sample_csv = df.head(50).to_csv(index=False)
-        summary = (
-            f"STRUTTURA DATI ({df.shape[0]} righe, {df.shape[1]} colonne):\n"
-            f"{schema_info}\n\n"
-            f"DESCRIZIONE STATISTICA:\n{df.describe(include='all').to_string()}\n\n"
-            f"CAMPIONE DATI (Prime 50 righe):\n{sample_csv}"
-        )
-        return {"type": "dataframe", "df": df, "text": summary, "info": f"Tabella con {df.shape[0]} righe e {df.shape[1]} colonne"}
-
-    elif fname.endswith((".png", ".jpg", ".jpeg", ".webp")):
-        img_bytes = uploaded_file.getvalue()
-        b64_img = base64.b64encode(img_bytes).decode("utf-8")
-        mime = uploaded_file.type or "image/jpeg"
-        return {"type": "image", "b64": b64_img, "mime": mime, "info": f"Immagine ({fname})"}
-
-    else:
-        try:
-            return {"type": "text", "text": uploaded_file.getvalue().decode("utf-8"), "info": "File di Testo"}
-        except Exception:
-            return {"type": "unknown", "text": "", "info": "Formato non supportato"}
-
-# ==========================================================
-# CHIAMATE AI (GROQ, GEMINI E VISIONE)
-# ==========================================================
-def call_gemini_vision(b64_image, mime_type, prompt_text):
-    for key in GEMINI_KEY_LIST:
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_DEFAULT_MODEL}:generateContent?key={key}"
-            payload = {
-                "contents": [{
-                    "parts": [
-                        {"text": prompt_text},
-                        {"inlineData": {"mimeType": mime_type, "data": b64_image}}
-                    ]
-                }]
-            }
-            resp = requests.post(url, json=payload, timeout=25)
-            if resp.status_code == 200:
-                return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-        except Exception:
-            continue
-    return "⚠️ Errore nell'analisi dell'immagine: chiavi Gemini non disponibili."
-
 def call_groq_api(messages, reasoning_effort="medium", temperature=1.0, max_tokens=2048):
     for key in GROQ_KEY_LIST:
         try:
@@ -365,41 +250,118 @@ def call_gemini_api(prompt_text, system_instruction=""):
             if resp.status_code == 200:
                 data = resp.json()
                 text = data["candidates"][0]["content"]["parts"][0]["text"]
-                return {"content": text, "reasoning": "", "engine": f"Gemini ({GEMINI_DEFAULT_MODEL})"}
+                return {"content": text, "reasoning": "", "engine": f"Google Gemini ({GEMINI_DEFAULT_MODEL})"}
         except Exception:
             continue
     return None
 
-def execute_ai_query(system_instruction, user_prompt, reasoning_effort="medium"):
+def call_gemini_vision(b64_image, mime_type, prompt_text):
+    for key in GEMINI_KEY_LIST:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_DEFAULT_MODEL}:generateContent?key={key}"
+            payload = {
+                "contents": [{
+                    "parts": [
+                        {"text": prompt_text},
+                        {"inlineData": {"mimeType": mime_type, "data": b64_image}}
+                    ]
+                }]
+            }
+            resp = requests.post(url, json=payload, timeout=25)
+            if resp.status_code == 200:
+                return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception:
+            continue
+    return "⚠️ Errore nell'analisi visiva con Gemini."
+
+def execute_ai_query(system_instruction, user_prompt, reasoning_effort="medium", engine_pref="Ibrido (Groq con fallback Gemini)"):
     full_system_instruction = system_instruction + build_memory_system_context()
-    messages = [
-        {"role": "system", "content": full_system_instruction},
-        {"role": "user", "content": user_prompt}
-    ]
+    
+    # 1. Se l'utente ha scelto esplicitamente Gemini
+    if "Gemini" in engine_pref and "Ibrido" not in engine_pref:
+        res_gemini = call_gemini_api(user_prompt, full_system_instruction)
+        if res_gemini and res_gemini["content"].strip():
+            return res_gemini
+        return {"content": "⚠️ Errore: Gemini non raggiungibile.", "reasoning": "", "engine": "None"}
+
+    # 2. Se l'utente ha scelto solo Groq
+    if "Groq" in engine_pref and "Ibrido" not in engine_pref:
+        messages = [{"role": "system", "content": full_system_instruction}, {"role": "user", "content": user_prompt}]
+        res_groq = call_groq_api(messages, reasoning_effort=reasoning_effort)
+        if res_groq and res_groq["content"].strip():
+            return res_groq
+        return {"content": "⚠️ Errore: Groq non raggiungibile.", "reasoning": "", "engine": "None"}
+
+    # 3. Modalità Ibrida (Default: Prova Groq, poi Fallback su Gemini)
+    messages = [{"role": "system", "content": full_system_instruction}, {"role": "user", "content": user_prompt}]
     res = call_groq_api(messages, reasoning_effort=reasoning_effort)
     if res and res["content"].strip():
         return res
     res_gemini = call_gemini_api(user_prompt, full_system_instruction)
     if res_gemini and res_gemini["content"].strip():
         return res_gemini
-    return {"content": "⚠️ Connessione non riuscita su Groq e Gemini.", "reasoning": "", "engine": "None"}
+    return {"content": "⚠️ Tutte le chiavi API Groq e Gemini sono esaurite.", "reasoning": "", "engine": "None"}
 
 # ==========================================================
-# WEB SEARCH & LETTURA ARTICOLI
+# PARSER PER FILE E YOUTUBE
+# ==========================================================
+def parse_uploaded_file(uploaded_file):
+    fname = uploaded_file.name.lower()
+    if fname.endswith(".pdf"):
+        reader = PdfReader(uploaded_file)
+        full_text = [f"--- Pagina {idx+1} ---\n{p.extract_text()}" for idx, p in enumerate(reader.pages) if p.extract_text()]
+        return {"type": "text", "text": "\n\n".join(full_text), "info": f"PDF con {len(reader.pages)} pagine"}
+    elif fname.endswith(".docx"):
+        doc = docx.Document(uploaded_file)
+        full_text = [p.text for p in doc.paragraphs if p.text.strip()]
+        return {"type": "text", "text": "\n\n".join(full_text), "info": f"Documento Word con {len(full_text)} paragrafi"}
+    elif fname.endswith((".xlsx", ".xls", ".csv")):
+        df = pd.read_csv(uploaded_file) if fname.endswith(".csv") else pd.read_excel(uploaded_file)
+        buffer = io.StringIO()
+        df.info(buf=buffer)
+        summary = f"STRUTTURA DATI ({df.shape[0]}x{df.shape[1]}):\n{buffer.getvalue()}\nSTATISTICHE:\n{df.describe(include='all').to_string()}\nCAMPIONE:\n{df.head(40).to_csv(index=False)}"
+        return {"type": "dataframe", "df": df, "text": summary, "info": f"Tabella ({df.shape[0]} righe, {df.shape[1]} colonne)"}
+    elif fname.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        img_bytes = uploaded_file.getvalue()
+        b64_img = base64.b64encode(img_bytes).decode("utf-8")
+        return {"type": "image", "b64": b64_img, "mime": uploaded_file.type or "image/jpeg", "info": f"Immagine ({fname})"}
+    return {"type": "text", "text": uploaded_file.getvalue().decode("utf-8", errors="ignore"), "info": "File di Testo"}
+
+def extract_youtube_video_id(url: str):
+    pattern = r"(?:v=|\/|youtu\.be\/|embed\/)([0-9A-Za-z_-]{11})"
+    m = re.search(pattern, url.strip())
+    return m.group(1) if m else None
+
+def get_youtube_transcript_with_timestamps(video_id: str):
+    try:
+        t_list = YouTubeTranscriptApi.list_transcripts(video_id)
+        try: transcript = t_list.find_transcript(['it', 'en', 'es', 'fr', 'de'])
+        except Exception: transcript = t_list.find_generated_transcript(['it', 'en', 'es', 'fr', 'de'])
+        data = transcript.fetch()
+        lines = [f"[{int(e.get('start',0))//60:02d}:{int(e.get('start',0))%60:02d}] {e.get('text','').strip()}" for e in data]
+        return "\n".join(lines), None
+    except Exception as e:
+        try:
+            data = YouTubeTranscriptApi.get_transcript(video_id, languages=['it', 'en'])
+            lines = [f"[{int(e.get('start',0))//60:02d}:{int(e.get('start',0))%60:02d}] {e.get('text','').strip()}" for e in data]
+            return "\n".join(lines), None
+        except Exception as err:
+            return None, f"Sottotitoli non disponibili per questo video: {err}"
+
+# ==========================================================
+# WEB SEARCH
 # ==========================================================
 def extract_full_article_text(url: str, max_chars=4000) -> str:
     try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
         resp = requests.get(url, headers=headers, timeout=8)
         if resp.status_code != 200: return ""
         soup = bs4.BeautifulSoup(resp.text, "html.parser")
-        for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
-            tag.decompose()
-        paragraphs = [p.get_text().strip() for p in soup.find_all("p") if len(p.get_text().strip()) > 35]
-        full_text = "\n\n".join(paragraphs)
+        for tag in soup(["script", "style", "nav", "footer", "header", "aside"]): tag.decompose()
+        pars = [p.get_text().strip() for p in soup.find_all("p") if len(p.get_text().strip()) > 35]
+        full_text = "\n\n".join(pars)
         return full_text[:max_chars] if len(full_text) > max_chars else full_text
-    except Exception:
-        return ""
+    except Exception: return ""
 
 def search_web_and_news(query: str, search_mode="Web Completo", read_full_articles=False, max_results=4):
     results = []
@@ -416,14 +378,25 @@ def search_web_and_news(query: str, search_mode="Web Completo", read_full_articl
                     link = r.get("href", "")
                     body = extract_full_article_text(link) if (read_full_articles and link) else ""
                     results.append({"title": r.get("title", ""), "link": link, "snippet": r.get("body", ""), "full_text": body})
-        except Exception:
-            pass
+        except Exception: pass
     return results
 
 # ==========================================================
-# INTERFACCIA UTENTE PRINCIPALE
+# INTERFACCIA UTENTE PRINCIPALE (SIDEBAR)
 # ==========================================================
 st.sidebar.title("⚡ Control Room PC")
+
+# SELETTORE MODELLO PREFERITO
+engine_preference = st.sidebar.selectbox(
+    "🤖 Motore AI Attivo:",
+    [
+        "Ibrido (Groq con fallback Gemini)",
+        "Google Gemini (gemini-2.5-flash)",
+        "Groq (openai/gpt-oss-120b)"
+    ],
+    index=0,
+    help="Scegli con quale cervello AI lavorare. Puoi forzare Google Gemini o Groq in qualsiasi momento!"
+)
 
 reasoning_choice = st.sidebar.select_slider(
     "Profondità Reasoning (Groq):",
@@ -431,7 +404,7 @@ reasoning_choice = st.sidebar.select_slider(
     value="medium"
 )
 
-# 1. PANNELLO MEMORIA
+# PANNELLO MEMORIA
 with st.sidebar.expander(f"🧠 Memoria Permanente ({len(st.session_state.memories)})", expanded=False):
     if st.session_state.memories:
         for mem in st.session_state.memories:
@@ -444,14 +417,14 @@ with st.sidebar.expander(f"🧠 Memoria Permanente ({len(st.session_state.memori
     else:
         st.caption("Nessun ricordo salvato. Scrivi 'Ricordati che...' nella chat.")
 
-    new_m = st.text_input("Aggiungi ricordo manuale:", key="new_m_input")
+    new_m = st.text_input("Aggiungi ricordo:", key="new_m_input")
     if st.button("➕ Salva Ricordo", key="btn_add_mem"):
         if new_m.strip():
             save_long_term_memory(new_m.strip())
             refresh_memories()
             st.rerun()
 
-# 2. PANNELLO PROMEMORIA
+# PANNELLO PROMEMORIA
 with st.sidebar.expander("⏰ Promemoria Telegram", expanded=False):
     rems = fetch_active_reminders()
     if rems:
@@ -467,19 +440,20 @@ with st.sidebar.expander("⏰ Promemoria Telegram", expanded=False):
 # ==========================================================
 # TABS PRINCIPALI DELL'APPLICAZIONE
 # ==========================================================
-tab_chat, tab_docs, tab_yt, tab_news, tab_team = st.tabs([
-    "💬 Chat & Assistente", 
+tab_chat, tab_market, tab_docs, tab_yt, tab_news, tab_team = st.tabs([
+    "💬 Chat & Assistente",
+    "📈 Dati Finanziari & Mercati",
     "📁 Analisi File & Report", 
-    "🎥 YouTube & Video Intelligence",
+    "🎥 YouTube Intelligence",
     "🌐 Web Search & Articoli", 
     "👥 Team Multi-Agente"
 ])
 
 # ----------------------------------------------------------
-# TAB 1: CHAT UNIFICATA CON MEMORIA E PROMEMORIA
+# TAB 1: CHAT UNIFICATA
 # ----------------------------------------------------------
 with tab_chat:
-    st.subheader("Assistente PC con Memoria Permanente")
+    st.subheader(f"Assistente PC [Motore: {engine_preference}]")
     if "chat_messages" not in st.session_state:
         st.session_state.chat_messages = []
 
@@ -492,7 +466,7 @@ with tab_chat:
             if msg.get("engine"):
                 st.caption(f"⚡ `{msg['engine']}`")
 
-    user_query = st.chat_input("Scrivi un messaggio, chiedi un promemoria o di' 'Ricordati che...'")
+    user_query = st.chat_input("Scrivi un messaggio, imposta un promemoria o di' 'Ricordati che...'")
     if user_query:
         st.session_state.chat_messages.append({"role": "user", "content": user_query})
         with st.chat_message("user"):
@@ -504,7 +478,7 @@ with tab_chat:
             with st.spinner("Salvataggio memoria..."):
                 save_long_term_memory(fact)
                 refresh_memories()
-            reply = f"🧠 **Memorizzato nel tuo database su Google Drive:** *«{fact}»*."
+            reply = f"🧠 **Memorizzato nel tuo database Google Drive:** *«{fact}»*."
             with st.chat_message("assistant"): st.markdown(reply)
             st.session_state.chat_messages.append({"role": "assistant", "content": reply, "engine": "Memory Storage"})
             st.rerun()
@@ -513,16 +487,16 @@ with tab_chat:
             due_dt, task = parse_reminder_nlp(user_query)
             if due_dt:
                 schedule_reminder(due_dt, task)
-                reply = f"⏰ **Promemoria salvato!**\n\n📌 **Attività:** {task}\n📅 **Scadenza:** `{due_dt.strftime('%d/%m/%Y alle %H:%M')}`\nNotifica su Telegram Desktop garantita."
+                reply = f"⏰ **Promemoria salvato!**\n\n📌 **Attività:** {task}\n📅 **Scadenza:** `{due_dt.strftime('%d/%m/%Y alle %H:%M')}`\nNotifica inviata su Telegram Desktop."
             else:
-                resp = execute_ai_query("Sei un assistente personale per PC.", user_query, reasoning_choice)
+                resp = execute_ai_query("Sei un assistente personale per PC.", user_query, reasoning_choice, engine_preference)
                 reply = resp["content"]
             with st.chat_message("assistant"): st.markdown(reply)
             st.session_state.chat_messages.append({"role": "assistant", "content": reply, "engine": "Reminder System"})
         else:
             with st.chat_message("assistant"):
-                with st.spinner("Elaborazione con reasoning..."):
-                    resp = execute_ai_query("Sei un assistente AI avanzato per PC con memoria permanente.", user_query, reasoning_choice)
+                with st.spinner("Elaborazione risposta con l'AI..."):
+                    resp = execute_ai_query("Sei un assistente AI avanzato per PC con memoria permanente.", user_query, reasoning_choice, engine_preference)
                     if resp.get("reasoning"):
                         with st.expander("💭 Processo logico", expanded=False):
                             st.markdown(resp["reasoning"])
@@ -531,7 +505,120 @@ with tab_chat:
                     st.session_state.chat_messages.append(resp)
 
 # ----------------------------------------------------------
-# TAB 2: ANALISI DOCUMENTI (PDF, DOCX, EXCEL, IMG) + EXPORT
+# TAB 2: POTENZIAMENTO 5 - DATI FINANZIARI & MERCATI LIVE
+# ----------------------------------------------------------
+with tab_market:
+    st.subheader("📈 Analisi Finanziaria Live & Grafici a Candela Interattivi")
+    st.markdown("Monitora azioni, criptovalute, indici o materie prime in tempo reale con grafici dinamici e analisi tecnica AI.")
+
+    col_t1, col_t2, col_t3 = st.columns([3, 2, 2])
+    preset_choice = col_t1.selectbox(
+        "Seleziona un Asset di Mercato:",
+        [
+            "Nvidia (NVDA)", "Apple (AAPL)", "Tesla (TSLA)", "Microsoft (MSFT)",
+            "Bitcoin (BTC-USD)", "Ethereum (ETH-USD)", "Solana (SOL-USD)",
+            "Oro / Gold (GC=F)", "Petrolio Greggio (CL=F)", "EUR/USD (EURUSD=X)",
+            "Altro Ticker Personalizzato"
+        ]
+    )
+
+    if preset_choice == "Altro Ticker Personalizzato":
+        ticker_symbol = col_t2.text_input("Inserisci il Ticker Yahoo Finance (es. AMZN, SPY):", value="AMZN").upper().strip()
+    else:
+        ticker_symbol = preset_choice.split("(")[-1].replace(")", "").strip()
+
+    time_period = col_t3.selectbox("Intervallo Temporale:", ["1mo", "3mo", "6mo", "1y", "2y", "5y"], index=2)
+
+    btn_fetch_stock = st.button("📊 Carica Dati & Grafico Live", use_container_width=True)
+
+    if btn_fetch_stock or f"stock_data_{ticker_symbol}" in st.session_state:
+        with st.spinner(f"Scaricamento dati per {ticker_symbol}..."):
+            try:
+                stock = yf.Ticker(ticker_symbol)
+                df_stock = stock.history(period=time_period)
+
+                if df_stock.empty:
+                    st.error(f"Nessun dato trovato per il ticker `{ticker_symbol}`. Verifica il simbolo.")
+                else:
+                    st.session_state[f"stock_data_{ticker_symbol}"] = True
+                    
+                    # Metriche rapide
+                    last_price = df_stock['Close'].iloc[-1]
+                    prev_price = df_stock['Close'].iloc[-2] if len(df_stock) > 1 else last_price
+                    delta_pct = ((last_price - prev_price) / prev_price) * 100
+                    high_p = df_stock['High'].max()
+                    low_p = df_stock['Low'].min()
+
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("Ultimo Prezzo", f"{last_price:.2f} $", f"{delta_pct:+.2f} %")
+                    m2.metric("Massimo Periodo", f"{high_p:.2f} $")
+                    m3.metric("Minimo Periodo", f"{low_p:.2f} $")
+                    m4.metric("Volumi Ultima Seduta", f"{int(df_stock['Volume'].iloc[-1]):,}")
+
+                    # Calcolo Medie Mobili
+                    df_stock['SMA20'] = df_stock['Close'].rolling(window=20).mean()
+                    df_stock['SMA50'] = df_stock['Close'].rolling(window=50).mean()
+
+                    # Grafico Interattivo Plotly a Candele
+                    fig = go.Figure()
+                    fig.add_trace(go.Candlestick(
+                        x=df_stock.index,
+                        open=df_stock['Open'],
+                        high=df_stock['High'],
+                        low=df_stock['Low'],
+                        close=df_stock['Close'],
+                        name="Prezzo Candele"
+                    ))
+                    fig.add_trace(go.Scatter(
+                        x=df_stock.index, y=df_stock['SMA20'],
+                        mode='lines', line=dict(color='orange', width=1.5),
+                        name="Media Mobile 20 gg (SMA20)"
+                    ))
+                    fig.add_trace(go.Scatter(
+                        x=df_stock.index, y=df_stock['SMA50'],
+                        mode='lines', line=dict(color='blue', width=1.5),
+                        name="Media Mobile 50 gg (SMA50)"
+                    ))
+                    fig.update_layout(
+                        title=f"Andamento Tecnico: {ticker_symbol} ({time_period})",
+                        yaxis_title="Prezzo ($)",
+                        xaxis_rangeslider_visible=False,
+                        template="plotly_dark",
+                        height=500,
+                        margin=dict(l=10, r=10, t=40, b=10)
+                    )
+                    st.plotly_chart(fig, use_container_width=True)
+
+                    # Analisi Tecnica con AI
+                    st.markdown("#### 🧠 Report di Analisi Tecnica & Fondamentale AI")
+                    if st.button(f"🔍 Genera Analisi Approfondita su {ticker_symbol}", key=f"btn_ai_stock_{ticker_symbol}", use_container_width=True):
+                        with st.spinner("L'AI sta analizzando indicatori, trend e livelli di supporto/resistenza..."):
+                            recent_data_csv = df_stock.tail(15)[['Open', 'High', 'Low', 'Close', 'Volume']].to_csv()
+                            prompt_finance = (
+                                f"Ecco i dati storici recenti e le metriche di mercato per il titolo '{ticker_symbol}':\n"
+                                f"Ultimo Prezzo: {last_price:.2f} $, Variazione: {delta_pct:.2f}%\n"
+                                f"Massimo: {high_p:.2f} $, Minimo: {low_p:.2f} $\n\n"
+                                f"DATI RECENTI DELLE CANDELE (Ultime sedute):\n{recent_data_csv}\n\n"
+                                "COMPITO:\n"
+                                "1. ANALISI DEL TREND: Spiega la direzione del prezzo (rialzista, ribassista, laterale).\n"
+                                "2. LIVELLI TECNICI CHIAVE: Identifica possibili livelli di Supporto e Resistenza.\n"
+                                "3. VOLUMI E MOMENTUM: Commenta l'attività dei volumi e le medie mobili.\n"
+                                "4. VALUTAZIONE STRATEGICA: Fornisci un commento esecutivo sui rischi e sulle opportunità (includi sempre il disclaimer che non si tratta di consulenza finanziaria personalizzata)."
+                            )
+                            res_fin = execute_ai_query("Sei un Senior Financial & Quantitative Analyst per hedge fund.", prompt_finance, reasoning_choice, engine_preference)
+
+                        st.markdown("### 📊 Esito Analisi di Mercato")
+                        if res_fin.get("reasoning"):
+                            with st.expander("💭 Ragionamento Tecnico", expanded=False):
+                                st.markdown(res_fin["reasoning"])
+                        st.markdown(res_fin["content"])
+                        render_export_buttons(f"Analisi Tecnica {ticker_symbol}", res_fin["content"], f"fin_{ticker_symbol}")
+
+            except Exception as e:
+                st.error(f"Errore durante il recupero dei dati di mercato: {e}")
+
+# ----------------------------------------------------------
+# TAB 3: ANALISI FILE (PDF, DOCX, EXCEL, IMG)
 # ----------------------------------------------------------
 with tab_docs:
     st.subheader("📁 Analisi Documenti & File da PC")
@@ -550,7 +637,7 @@ with tab_docs:
             st.image(img, caption="Anteprima Immagine", width=400)
             img_prompt = st.text_area("Cosa vuoi che l'AI analizzi in questa immagine?", value="Descrivi in dettaglio il contenuto di questa immagine, estraendo tutto il testo, i dati numerici o i punti chiave visibili.")
             
-            if st.button("🔍 Analizza Immagine con Visione AI", key="btn_analyze_img"):
+            if st.button("🔍 Analizza Immagine con Visione Gemini", key="btn_analyze_img"):
                 with st.spinner("Gemini Vision sta esaminando l'immagine..."):
                     img_result = call_gemini_vision(parsed_data["b64"], parsed_data["mime"], img_prompt)
                 st.markdown("### 👁️ Esito dell'Analisi Visiva")
@@ -565,7 +652,7 @@ with tab_docs:
             if st.button("📊 Elabora Analisi Dati", key="btn_analyze_df"):
                 with st.spinner("Il modello sta esaminando le tabelle numeriche..."):
                     prompt = f"DATI TABELLARI:\n{parsed_data['text']}\n\nOBIETTIVO UTENTE:\n{doc_task}"
-                    res_df = execute_ai_query("Sei un Senior Data Analyst esperto in Excel e modelli statistici.", prompt, reasoning_choice)
+                    res_df = execute_ai_query("Sei un Senior Data Analyst esperto in Excel e modelli statistici.", prompt, reasoning_choice, engine_preference)
                 st.markdown("### 📈 Report Analitico Dati")
                 st.markdown(res_df["content"])
                 render_export_buttons(f"Analisi Dataset: {uploaded_file.name}", res_df["content"], "df_exp")
@@ -578,92 +665,55 @@ with tab_docs:
             if st.button("📑 Avvia Analisi Approfondita Documento", key="btn_analyze_doc"):
                 with st.spinner("Lettura del testo e composizione del documento in corso..."):
                     prompt = f"CONTENUTO DOCUMENTO:\n{parsed_data['text'][:15000]}\n\nISTRUZIONI DI ANALISI:\n{doc_task}"
-                    res_doc = execute_ai_query("Sei un Consulente Esecutivo esperto nell'analisi e sintesi di contratti e documenti aziendali.", prompt, reasoning_choice)
+                    res_doc = execute_ai_query("Sei un Consulente Esecutivo esperto nell'analisi e sintesi di contratti e documenti aziendali.", prompt, reasoning_choice, engine_preference)
                 st.markdown("### 📑 Report Esecutivo sul Documento")
                 st.markdown(res_doc["content"])
                 render_export_buttons(f"Analisi Documento: {uploaded_file.name}", res_doc["content"], "doc_exp")
 
 # ----------------------------------------------------------
-# TAB 3: POTENZIAMENTO 4 - YOUTUBE & VIDEO INTELLIGENCE
+# TAB 4: YOUTUBE & VIDEO INTELLIGENCE
 # ----------------------------------------------------------
 with tab_yt:
-    st.subheader("🎥 YouTube & Podcast Intelligence")
-    st.markdown("Incolla l'indirizzo di qualsiasi video YouTube per estrarne il testo, creare riassunti suddivisi in capitoli con **minutaggi precisi (timestamp)** e fare domande sul contenuto.")
-
+    st.subheader("🎥 YouTube & Video Intelligence")
     yt_url = st.text_input("Incolla qui il link di YouTube:", placeholder="es. https://www.youtube.com/watch?v=... oppure https://youtu.be/...")
 
     if yt_url:
         vid_id = extract_youtube_video_id(yt_url)
         if not vid_id:
-            st.error("Link YouTube non riconosciuto. Verifica che contenga un indirizzo valido.")
+            st.error("Link YouTube non valido.")
         else:
-            col_video, col_info = st.columns([1, 1])
-            with col_video:
-                st.video(f"https://www.youtube.com/watch?v=s_{vid_id}" if "s_" in vid_id else f"https://www.youtube.com/watch?v={vid_id}")
-            
-            with col_info:
-                st.markdown("#### Opzioni di Analisi Video")
-                yt_action = st.radio(
-                    "Cosa vuoi elaborare?",
-                    ["Mappa Capitoli con Minutaggi (Timestamp) & Sintesi Esecutiva", "Fai una Domanda Specifica sul Video"]
-                )
-                custom_yt_question = ""
-                if yt_action == "Fai una Domanda Specifica sul Video":
-                    custom_yt_question = st.text_input("Qual è la tua domanda sul video?", placeholder="es. Cosa dice l'oratore riguardo alla gestione del rischio?")
+            c_v, c_i = st.columns([1, 1])
+            with c_v:
+                st.video(f"https://www.youtube.com/watch?v={vid_id}")
+            with c_i:
+                yt_action = st.radio("Cosa vuoi elaborare?", ["Capitoli con Minutaggi & Sintesi", "Fai una Domanda"])
+                custom_yt_q = st.text_input("La tua domanda:") if yt_action == "Fai una Domanda" else ""
+                btn_run_yt = st.button("🚀 Elabora Video", use_container_width=True)
 
-                btn_yt_run = st.button("🚀 Elabora Contenuto Video", key="btn_yt_analyze", use_container_width=True)
-
-            if btn_yt_run:
-                with st.spinner("Estrazione della trascrizione completa dal video in corso..."):
-                    transcript_text, err = get_youtube_transcript_with_timestamps(vid_id)
-
+            if btn_run_yt:
+                with st.spinner("Estrazione trascrizione con minutaggi..."):
+                    t_text, err = get_youtube_transcript_with_timestamps(vid_id)
                 if err:
                     st.error(err)
                 else:
-                    st.success("✅ Trascrizione estratta con successo!")
-                    
-                    with st.expander("📜 Trascrizione Integrale con Minutaggi", expanded=False):
-                        st.text_area("Testo completo:", transcript_text, height=220)
+                    st.success("Trascrizione estratta!")
+                    with st.expander("📜 Trascrizione Integrale", expanded=False):
+                        st.text_area("Testo:", t_text, height=200)
 
-                    # Troncamento di sicurezza se il video dura oltre 2 ore
-                    safe_transcript = transcript_text[:25000]
-
-                    if yt_action == "Mappa Capitoli con Minutaggi (Timestamp) & Sintesi Esecutiva":
-                        prompt_yt = (
-                            f"Ecco la trascrizione completa di un video YouTube con i relativi minutaggi [MM:SS]:\n\n"
-                            f"{safe_transcript}\n\n"
-                            "COMPITO:\n"
-                            "1. SINTESI ESECUTIVA: Spiega in 4-5 punti chiari e approfonditi di cosa parla il video.\n"
-                            "2. MAPPA DEI CAPITOLI CON MINUTAGGI (TIMESTAMPS): Crea una scaletta cronologica ordinata con i timestamp precisi (es. `[04:20] - Titolo capitolo`) e una sintesi di ciò che viene spiegato in quel blocco.\n"
-                            "3. PUNTI CHIAVE E CONCLUSIONI: Elenca le lezioni pratiche o le conclusioni finali più importanti emerse."
-                        )
-                        with st.spinner("Il Team AI sta analizzando i capitoli e i minutaggi..."):
-                            res_yt = execute_ai_query("Sei un Analista Video e Podcast senior esperto nella creazione di note operative e sintesi cronologiche.", prompt_yt, reasoning_choice)
-
-                        st.markdown("### 📊 Report Cronologico del Video")
-                        if res_yt.get("reasoning"):
-                            with st.expander("💭 Processo di Ragionamento", expanded=False):
-                                st.markdown(res_yt["reasoning"])
-                        st.markdown(res_yt["content"])
-                        render_export_buttons(f"Analisi Video YouTube {vid_id}", res_yt["content"], "yt_report_exp")
-
+                    safe_t = t_text[:25000]
+                    if yt_action == "Capitoli con Minutaggi & Sintesi":
+                        p_yt = f"Trascrizione video con minutaggi:\n{safe_t}\n\nFornisci: 1. Sintesi Esecutiva; 2. Scaletta con Timestamp [MM:SS]; 3. Punti chiave."
                     else:
-                        prompt_yt_q = (
-                            f"Ecco la trascrizione con i minutaggi [MM:SS] di un video YouTube:\n\n"
-                            f"{safe_transcript}\n\n"
-                            f"DOMANDA DELL'UTENTE: {custom_yt_question}\n\n"
-                            "Rispondi in modo esaustivo basandoti esclusivamente sul testo del video. "
-                            "Indica sempre a quale minuto e secondo [MM:SS] l'argomento viene trattato dall'oratore."
-                        )
-                        with st.spinner("Ricerca della risposta nei minutaggi del video..."):
-                            res_yt_q = execute_ai_query("Sei un Assistente esperto nell'estrazione mirata di informazioni da video e lezioni.", prompt_yt_q, reasoning_choice)
-
-                        st.markdown("### 🎯 Risposta alla Domanda sul Video")
-                        st.markdown(res_yt_q["content"])
-                        render_export_buttons(f"Risposta Video: {custom_yt_question[:30]}", res_yt_q["content"], "yt_q_exp")
+                        p_yt = f"Trascrizione video con minutaggi:\n{safe_t}\n\nDomanda: {custom_yt_q}\nRispondi citando il minuto preciso [MM:SS]."
+                    
+                    with st.spinner("Analisi del video in corso..."):
+                        res_yt = execute_ai_query("Sei un Analista Video e Podcast senior.", p_yt, reasoning_choice, engine_preference)
+                    st.markdown("### 📊 Report Video")
+                    st.markdown(res_yt["content"])
+                    render_export_buttons(f"Analisi Video {vid_id}", res_yt["content"], f"yt_{vid_id}")
 
 # ----------------------------------------------------------
-# TAB 4: WEB SEARCH & LETTORE INTEGRALE ARTICOLI + EXPORT
+# TAB 5: WEB SEARCH & LETTORE ARTICOLI
 # ----------------------------------------------------------
 with tab_news:
     st.subheader("🌐 Ricerca Notizie & Web con Analisi Integrale Articoli")
@@ -680,13 +730,11 @@ with tab_news:
                 with st.expander("📑 Fonti e link trovati", expanded=False):
                     for idx, s in enumerate(s_data, 1):
                         st.markdown(f"**{idx}. [{s['title']}]({s['link']})**")
-                        if s.get("full_text"):
-                            st.caption(f"Articolo estratto: {len(s['full_text'])} caratteri")
                 
                 with st.spinner("Composizione del Report di Rassegna..."):
                     blocks = [f"TITOLO: {s['title']}\nFONTE: {s['link']}\nTESTO:\n{s.get('full_text') or s.get('snippet')}" for s in s_data]
-                    analyst_prompt = f"Argomento cercato: '{search_q}'.\n\nFonti raccolte:\n" + "\n---\n".join(blocks) + "\n\nCrea un report informativo professionale e dettagliato citando le fonti."
-                    news_res = execute_ai_query("Sei un Analista Informativo Senior.", analyst_prompt, reasoning_choice)
+                    analyst_prompt = f"Argomento: '{search_q}'.\n\nFonti:\n" + "\n---\n".join(blocks) + "\n\nCrea un report informativo professionale citando le fonti."
+                    news_res = execute_ai_query("Sei un Analista Informativo Senior.", analyst_prompt, reasoning_choice, engine_preference)
                 
                 st.markdown("### 📊 Report Informativo dal Web")
                 st.markdown(news_res["content"])
@@ -695,27 +743,32 @@ with tab_news:
                 st.warning("Nessun risultato trovato.")
 
 # ----------------------------------------------------------
-# TAB 5: TEAM MULTI-AGENTE + EXPORT
+# TAB 6: TEAM MULTI-AGENTE
 # ----------------------------------------------------------
 with tab_team:
     st.subheader("👥 Collaborazione Multi-Agente (Reporter, Analyst, Reviewer)")
-    team_task = st.text_area("Compito per il Team:", placeholder="es. Strategia di automazione per il lavoro d'ufficio")
+    st.markdown("I tre agenti collaborano in successione. Il Reporter esplora, l'Analyst scompone tecnicamente, il Reviewer formula il verdetto finale.")
+    team_task = st.text_area("Compito per il Team:", placeholder="es. Strategia operativa per creare una startup nel settore dell'automazione AI")
+    
     if st.button("🚀 Avvia Collaborazione Team", use_container_width=True):
         if team_task.strip():
-            with st.status("1. Reporter all'opera...") as s1:
-                res1 = execute_ai_query("Sei il Reporter. Esplora il tema e definisci i punti chiave.", team_task, reasoning_choice)
+            with st.status("1. Reporter (Gemini 2.5 Flash) all'opera...") as s1:
+                res1 = execute_ai_query("Sei il Reporter. Esplora il tema e definisci i punti chiave in modo ampio ed esauriente.", team_task, reasoning_choice, "Google Gemini (gemini-2.5-flash)")
                 s1.update(label="1. Panoramica del Reporter completata!", state="complete")
-            st.markdown("#### 📝 Panoramica del Reporter")
+            st.markdown("#### 📝 Panoramica del Reporter (Google Gemini)")
             st.markdown(res1["content"])
 
-            with st.status("2. Analyst all'opera...") as s2:
-                res2 = execute_ai_query("Sei il Senior Analyst. Approfondisci tecnicamente la proposta del reporter.", res1["content"], reasoning_choice)
+            with st.status("2. Analyst (Groq openai/gpt-oss-120b) all'opera...") as s2:
+                res2 = execute_ai_query("Sei il Senior Analyst. Approfondisci tecnicamente con rigoroso reasoning logico la proposta del reporter.", res1["content"], reasoning_choice, "Groq (openai/gpt-oss-120b)")
                 s2.update(label="2. Analisi Tecnica completata!", state="complete")
-            st.markdown("#### ⚙️ Analisi Tecnica dell'Analyst")
+            st.markdown("#### ⚙️ Analisi Tecnica dell'Analyst (Groq Reasoning)")
+            if res2.get("reasoning"):
+                with st.expander("💭 Ragionamento Logico Groq", expanded=False):
+                    st.markdown(res2["reasoning"])
             st.markdown(res2["content"])
 
             with st.status("3. Reviewer all'opera...") as s3:
-                res3 = execute_ai_query("Sei il Reviewer. Esamina criticamente, correggi debolezze ed emetti il verdetto finale operativo.", res2["content"], reasoning_choice)
+                res3 = execute_ai_query("Sei il Reviewer. Esamina criticamente, correggi debolezze ed emetti il verdetto finale operativo.", res2["content"], reasoning_choice, engine_preference)
                 s3.update(label="3. Verdetto finale pronto!", state="complete")
             st.markdown("#### 🎯 Verdetto Finale del Reviewer")
             st.markdown(res3["content"])
