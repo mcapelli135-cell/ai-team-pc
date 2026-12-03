@@ -21,7 +21,7 @@ st.set_page_config(page_title="AI Workspace", page_icon="✨", layout="wide",
 # =====================================================================
 #  STATO INIZIALE
 # =====================================================================
-ENGINES = ["Auto", "Groq (gpt-oss-120b)", "Google Gemini"]
+ENGINES = ["Auto", "Groq (gpt-oss-120b)", "Google Gemini", "🚀 Potente (modelli top)"]
 NAV = [
     ("Chat", ["💬 Chat Assistente", "👥 Team Multi-Agente"]),
     ("Ricerca", ["🔎 Web Search & Dossier", "🎬 Video Intelligence", "📈 Mercati Live"]),
@@ -167,12 +167,11 @@ def call_groq(messages, effort="medium", temp=0.5, max_tokens=4096):
         except Exception as e:
             last = e
     raise RuntimeError(f"Groq: {last}")
-
-def call_gemini(messages, temp=0.5, images=None, max_tokens=8192):
+def call_gemini(messages, temp=0.5, images=None, max_tokens=8192, model=None):
     keys = get_keys("GEMINI_API_KEYS")
     if not keys:
         raise RuntimeError("Nessuna chiave Gemini configurata")
-    model = str(get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
+        model = str(model or get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
     system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     contents = []
     for m in messages:
@@ -205,8 +204,68 @@ def call_gemini(messages, temp=0.5, images=None, max_tokens=8192):
         except Exception as e:
             last = e
     raise RuntimeError(f"Gemini: {last}")
+def call_openrouter(messages, temp=0.5, max_tokens=4096):
+    keys = get_keys("OPENROUTER_API_KEYS")
+    if not keys:
+        raise RuntimeError("Nessuna chiave OpenRouter configurata")
+    raw = str(get_secret_val("OPENROUTER_MODELS", "")).strip()
+    models = [m.strip() for m in raw.split(",") if m.strip()] or [
+        "deepseek/deepseek-r1-0528:free", "qwen/qwen3-235b-a22b:free",
+        "meta-llama/llama-3.3-70b-instruct:free"]
+    last = None
+    for model in models:
+        for key in random.sample(keys, len(keys)):
+            try:
+                r = requests.post("https://openrouter.ai/api/v1/chat/completions",
+                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                                  json={"model": model, "messages": messages,
+                                        "temperature": temp, "max_tokens": max_tokens},
+                                  timeout=120)
+                if r.status_code != 200:
+                    last = f"{model} HTTP {r.status_code}: {r.text[:150]}"
+                    continue
+                text = r.json()["choices"][0]["message"].get("content") or ""
+                text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+                if text:
+                    return text, model
+                last = f"{model}: risposta vuota"
+            except Exception as e:
+                last = f"{model}: {e}"
+    raise RuntimeError(f"OpenRouter: {last}")
+
 
 def call_llm(messages, preferred_engine="Auto", reasoning_effort="medium", temp=0.5, images=None):
+    pe = str(preferred_engine)
+    top = pe.startswith("🚀")
+    if images:
+        order = ["gemini"]
+    elif top:
+        order = ["pro", "openrouter", "groq", "gemini"]
+    elif pe.startswith("Google"):
+        order = ["gemini", "groq"]
+    else:
+        order = ["groq", "gemini"]
+    errors = []
+    for eng in order:
+        try:
+            if eng == "pro":
+                pm = str(get_secret_val("GEMINI_PRO_MODEL", "gemini-2.5-pro"))
+                c = call_gemini(messages, temp, None, 16384, model=pm)
+                return c, "", "Gemini Pro · " + pm
+            if eng == "openrouter":
+                c, mdl = call_openrouter(messages, temp)
+                return c, "", "OpenRouter · " + mdl
+            if eng == "groq":
+                c, r = call_groq(messages, "high" if top else reasoning_effort, temp)
+                return c, r, "Groq · " + str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b"))
+            c = call_gemini(messages, temp, images)
+            return c, "", "Gemini · " + str(get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
+        except Exception as e:
+            errors.append(str(e))
+    raise RuntimeError(" | ".join(errors))
+
+
+def call_llm_vecchia(messages, preferred_engine="Auto", reasoning_effort="medium", temp=0.5, images=None):
     if images:
         order = ["gemini"]
     elif str(preferred_engine).startswith("Google"):
@@ -1111,7 +1170,7 @@ def page_settings():
     st.write(f"- Chiavi Gemini configurate: **{len(get_keys('GEMINI_API_KEYS'))}** · modello `{get_secret_val('GEMINI_MODEL', 'gemini-2.5-flash')}`")
     st.caption("Motore e livello di ragionamento si scelgono nella barra laterale.")
     if st.button("🩺 Prova i motori AI"):
-        for name in ["Groq (gpt-oss-120b)", "Google Gemini"]:
+                for name in ["Groq (gpt-oss-120b)", "Google Gemini", "🚀 Potente (modelli top)"]:
             try:
                 c, _r, e = call_llm([{"role": "user", "content": "Rispondi solo: OK"}], name, "low", 0)
                 st.success(f"{name}: risponde ({e})")
