@@ -1,3 +1,9 @@
+import os, time
+os.environ["TZ"] = "Europe/Rome"
+try:
+    time.tzset()
+except Exception:
+    pass
 import os
 import re
 import sys
