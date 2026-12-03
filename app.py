@@ -147,7 +147,7 @@ def get_keys(name):
     return [k.strip().strip("\"'[] ") for k in items if k.strip().strip("\"'[] ")]
 
 # =====================================================================
-#  MOTORI AI (Groq + Gemini con failover)
+#  MOTORI AI (Groq + Gemini + OpenRouter, con failover)
 # =====================================================================
 def call_groq(messages, effort="medium", temp=0.5, max_tokens=4096):
     from groq import Groq
@@ -167,11 +167,12 @@ def call_groq(messages, effort="medium", temp=0.5, max_tokens=4096):
         except Exception as e:
             last = e
     raise RuntimeError(f"Groq: {last}")
+
 def call_gemini(messages, temp=0.5, images=None, max_tokens=8192, model=None):
     keys = get_keys("GEMINI_API_KEYS")
     if not keys:
         raise RuntimeError("Nessuna chiave Gemini configurata")
-        model = str(model or get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
+    model = str(model or get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
     system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     contents = []
     for m in messages:
@@ -204,6 +205,7 @@ def call_gemini(messages, temp=0.5, images=None, max_tokens=8192, model=None):
         except Exception as e:
             last = e
     raise RuntimeError(f"Gemini: {last}")
+
 def call_openrouter(messages, temp=0.5, max_tokens=4096):
     keys = get_keys("OPENROUTER_API_KEYS")
     if not keys:
@@ -233,7 +235,6 @@ def call_openrouter(messages, temp=0.5, max_tokens=4096):
                 last = f"{model}: {e}"
     raise RuntimeError(f"OpenRouter: {last}")
 
-
 def call_llm(messages, preferred_engine="Auto", reasoning_effort="medium", temp=0.5, images=None):
     pe = str(preferred_engine)
     top = pe.startswith("🚀")
@@ -257,26 +258,6 @@ def call_llm(messages, preferred_engine="Auto", reasoning_effort="medium", temp=
                 return c, "", "OpenRouter · " + mdl
             if eng == "groq":
                 c, r = call_groq(messages, "high" if top else reasoning_effort, temp)
-                return c, r, "Groq · " + str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b"))
-            c = call_gemini(messages, temp, images)
-            return c, "", "Gemini · " + str(get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
-        except Exception as e:
-            errors.append(str(e))
-    raise RuntimeError(" | ".join(errors))
-
-
-def call_llm_vecchia(messages, preferred_engine="Auto", reasoning_effort="medium", temp=0.5, images=None):
-    if images:
-        order = ["gemini"]
-    elif str(preferred_engine).startswith("Google"):
-        order = ["gemini", "groq"]
-    else:
-        order = ["groq", "gemini"]
-    errors = []
-    for eng in order:
-        try:
-            if eng == "groq":
-                c, r = call_groq(messages, reasoning_effort, temp)
                 return c, r, "Groq · " + str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b"))
             c = call_gemini(messages, temp, images)
             return c, "", "Gemini · " + str(get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
@@ -1081,7 +1062,10 @@ def page_briefing():
         st.markdown('<div class="card">' + htmllib.escape(text).replace("\n", "<br>") + "</div>", unsafe_allow_html=True)
         if st.button("📨 Invia su Telegram ora", type="primary"):
             r = api_call("send_telegram", {"text": f"🌅 BRIEFING DEL {datetime.now():%d/%m/%Y}\n\n{text}\n\n🔗 Link:\n{links}"})
-            st.success("Inviato! Controlla Telegram.") if r.get("ok") else st.error(f"Errore: {r.get('error')}")
+            if r.get("ok"):
+                st.success("Inviato! Controlla Telegram.")
+            else:
+                st.error(f"Errore: {r.get('error')}")
 
 def page_reminders():
     header("⏰ Promemoria", "Ti arrivano su Telegram all'ora scelta, anche con PC e browser chiusi.")
@@ -1168,9 +1152,10 @@ def page_settings():
     st.markdown("#### Motori AI")
     st.write(f"- Chiavi Groq configurate: **{len(get_keys('GROQ_API_KEYS'))}** · modello `{get_secret_val('GROQ_MODEL', 'openai/gpt-oss-120b')}`")
     st.write(f"- Chiavi Gemini configurate: **{len(get_keys('GEMINI_API_KEYS'))}** · modello `{get_secret_val('GEMINI_MODEL', 'gemini-2.5-flash')}`")
+    st.write(f"- Chiavi OpenRouter configurate: **{len(get_keys('OPENROUTER_API_KEYS'))}** (facoltativo, per la modalità 🚀 Potente)")
     st.caption("Motore e livello di ragionamento si scelgono nella barra laterale.")
     if st.button("🩺 Prova i motori AI"):
-                for name in ["Groq (gpt-oss-120b)", "Google Gemini", "🚀 Potente (modelli top)"]:
+        for name in ["Groq (gpt-oss-120b)", "Google Gemini", "🚀 Potente (modelli top)"]:
             try:
                 c, _r, e = call_llm([{"role": "user", "content": "Rispondi solo: OK"}], name, "low", 0)
                 st.success(f"{name}: risponde ({e})")
@@ -1219,7 +1204,8 @@ with st.sidebar:
     with st.expander("🤖 Motore AI", expanded=False):
         st.selectbox("Motore", ENGINES, key="engine")
         st.select_slider("Ragionamento (Groq)", options=["low", "medium", "high"], key="effort")
-        st.caption("Auto = Groq con ripiego automatico su Gemini (e viceversa).")
+        st.caption("Auto = Groq con ripiego automatico su Gemini (e viceversa). "
+                   "🚀 Potente = Gemini Pro, OpenRouter, poi Groq (high) e Gemini.")
 
 page = st.session_state.page if st.session_state.page in PAGES else CHAT_PAGE
 inject_css(wide=(page != CHAT_PAGE))
