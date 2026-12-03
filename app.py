@@ -1,4 +1,3 @@
-```python
 import os, time
 os.environ["TZ"] = "Europe/Rome"
 try:
@@ -1166,4 +1165,3 @@ with st.sidebar:
 page = st.session_state.page if st.session_state.page in PAGES else CHAT_PAGE
 inject_css(wide=(page != CHAT_PAGE))
 PAGES[page]()
-```
