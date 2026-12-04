@@ -1,382 +1,434 @@
-import os, time
+# -*- coding: utf-8 -*-
+import os
+import time
+
 os.environ["TZ"] = "Europe/Rome"
 try:
     time.tzset()
 except Exception:
     pass
 
-import io, re, json, base64, random, contextlib, traceback, html as htmllib
-from datetime import datetime, timedelta
-from urllib.parse import quote
-from concurrent.futures import ThreadPoolExecutor
+import io
+import re
+import json
+import base64
+import threading
+import contextlib
+import traceback
+from datetime import datetime, timedelta, date
 
 import requests
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-st.set_page_config(page_title="AI Workspace", page_icon="✨", layout="wide",
-                   initial_sidebar_state="expanded")
+st.set_page_config(page_title="AI Team", page_icon="🤖", layout="wide", initial_sidebar_state="expanded")
 
-# =====================================================================
-#  STATO INIZIALE
-# =====================================================================
+# ============================ COSTANTI ============================
 ENGINES = ["Auto", "Groq (gpt-oss-120b)", "Google Gemini", "🚀 Potente (modelli top)"]
-NAV = [
-    ("Chat", ["💬 Chat Assistente", "👥 Team Multi-Agente"]),
-    ("Ricerca", ["🔎 Web Search & Dossier", "🎬 Video Intelligence", "📈 Mercati Live"]),
-    ("Strumenti", ["🐍 Python Data Studio", "📊 Diagrammi & Mappe",
-                   "📄 Analisi File & Report", "🎯 Competitor Radar & SWOT"]),
-    ("Automazione", ["🌅 Daily Briefing", "⏰ Promemoria", "🧠 Memoria"]),
+
+HOME = "🏠 Home"
+CHAT = "💬 Chat Assistente"
+TEAM = "👥 Team Multi-Agente"
+SEARCH = "🔎 Web Search & Dossier"
+VIDEO = "🎬 Video Intelligence"
+MARKETS = "📈 Mercati Live"
+STUDIO = "🐍 Python Data Studio"
+DIAGRAMS = "📊 Diagrammi & Mappe"
+FILES = "📄 Analisi File & Report"
+RADAR = "🎯 Competitor Radar & SWOT"
+BRIEFING = "🌅 Daily Briefing"
+REMINDERS = "⏰ Promemoria"
+MEMORY = "🧠 Memoria"
+HISTORY = "🗂️ Cronologia"
+SETTINGS = "⚙️ Impostazioni"
+
+NAV = {
+    "Principale": [HOME, CHAT, TEAM],
+    "Ricerca": [SEARCH, VIDEO, MARKETS],
+    "Strumenti": [STUDIO, DIAGRAMS, FILES, RADAR],
+    "Automazione": [BRIEFING, REMINDERS, MEMORY, HISTORY],
+}
+
+SUGGESTIONS = [
+    "📰 Riassumi le ultime notizie sull'intelligenza artificiale",
+    "⏰ Ricordami tra 10 minuti di fare una pausa",
+    "🧠 Spiegami il machine learning con un esempio semplice",
+    "✍️ Scrivi una email professionale per chiedere un preventivo",
 ]
-SETTINGS_PAGE = "⚙️ Impostazioni"
-CHAT_PAGE = "💬 Chat Assistente"
 
-for k, v in {"page": CHAT_PAGE, "chat": [], "engine": "Auto", "effort": "medium",
-             "auth": False, "mem_cache": None}.items():
-    if k not in st.session_state:
-        st.session_state[k] = v
+GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
+MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
+        "settembre", "ottobre", "novembre", "dicembre"]
 
-# =====================================================================
-#  STILE (dark, stile Claude)
-# =====================================================================
-BASE_CSS = """
-<style>
-:root{--bg:#141413;--side:#1A1A18;--card:#1F1F1D;--card2:#262624;--border:#34342F;
---text:#ECEBE8;--muted:#A8A69F;--accent:#D97757;--accent2:#E58B6D;}
-.stApp{background:var(--bg);color:var(--text);}
-header[data-testid="stHeader"]{background:transparent;}
-.block-container{padding-top:2rem;padding-bottom:6rem;max-width:MAXW !important;}
-h1,h2,h3,h4,h5,h6{color:var(--text)!important;letter-spacing:-0.01em;}
-.stMarkdown,.stMarkdown p,.stMarkdown li,.stCaption,label,
-[data-testid="stWidgetLabel"] p{color:var(--text)!important;}
-[data-testid="stCaptionContainer"],.stCaption{color:var(--muted)!important;}
-a{color:var(--accent2)!important;}
-hr{border-color:var(--border)!important;}
+REM_HINT = re.compile(
+    r"\b(ricordami|ricorda|ricordarmi|promemoria|avvisami|svegliami)\b"
+    r"|\btra\s+\d+\s*(minut|or[ae]|giorn)"
+    r"|\bogni\s+(giorno|mattina|sera|luned|marted|mercoled|gioved|venerd|sabato|domenica|settimana|mese)",
+    re.I,
+)
+MEM_RE = re.compile(r"^(?:ricorda che|ricordati che|memorizza|tieni a mente|salva in memoria)[:\s]+(.+)$", re.I | re.S)
 
-/* sidebar */
-[data-testid="stSidebar"]{background:var(--side);border-right:1px solid var(--border);}
-[data-testid="stSidebar"] *{color:var(--text);}
-[data-testid="stSidebar"] .stButton>button{justify-content:flex-start;text-align:left;
-  background:transparent;border:1px solid transparent;color:var(--text);
-  padding:.45rem .7rem;border-radius:10px;font-weight:500;}
-[data-testid="stSidebar"] .stButton>button:hover{background:var(--card2);border-color:var(--border);}
-[data-testid="stSidebar"] [data-testid="stBaseButton-primary"],
-[data-testid="stSidebar"] button[kind="primary"]{background:var(--card2)!important;
-  border:1px solid var(--border)!important;border-left:3px solid var(--accent)!important;color:#fff!important;}
-.brand{display:flex;gap:.7rem;align-items:center;padding:.3rem .2rem 1rem .2rem;}
-.brand-mark{font-size:1.7rem;background:var(--accent);border-radius:12px;width:2.5rem;height:2.5rem;
-  display:flex;align-items:center;justify-content:center;}
-.brand-name{font-weight:700;font-size:1.05rem;color:var(--text);}
-.brand-sub{font-size:.75rem;color:var(--muted);}
-.navgroup{font-size:.72rem;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);
-  margin:1rem 0 .3rem .3rem;font-weight:600;}
+REPORTER_SYS = ("Sei il REPORTER di un team di analisti. Scrivi in italiano una bozza chiara e ben strutturata "
+                "(titoli, elenchi) basata sulle fonti fornite. Cita le fonti come [n]. Non inventare dati.")
+ANALYST_SYS = ("Sei l'ANALYST. Leggi la bozza e produci un'analisi critica in italiano: punti chiave, rischi, "
+               "opportunità, lacune e 3 raccomandazioni concrete. Sii preciso e sintetico.")
+REVIEWER_SYS = ("Sei il REVIEWER. Unisci bozza e analisi in un documento finale in italiano, corretto, coerente e ben "
+                "formattato in Markdown (titoli ##, elenchi). Correggi errori e incongruenze. Mantieni le citazioni [n].")
+DOSSIER_SYS = ("Sei un ricercatore. Con le fonti numerate fornite scrivi in italiano un documento ben strutturato in "
+               "Markdown nel formato richiesto. Cita le fonti come [n]. Se le fonti non bastano, dillo.")
 
-/* input */
-.stTextInput input,.stTextArea textarea,.stNumberInput input,.stDateInput input,.stTimeInput input{
-  background:var(--card)!important;color:var(--text)!important;border:1px solid var(--border)!important;
-  border-radius:10px!important;}
-.stTextInput input:focus,.stTextArea textarea:focus{border-color:var(--accent)!important;}
-div[data-baseweb="select"]>div{background:var(--card)!important;color:var(--text)!important;
-  border:1px solid var(--border)!important;border-radius:10px!important;}
-div[data-baseweb="select"] *{color:var(--text)!important;}
-div[data-baseweb="popover"] ul,div[data-baseweb="popover"] li,div[data-baseweb="menu"]{
-  background:var(--card2)!important;color:var(--text)!important;}
-[data-testid="stFileUploader"] section{background:var(--card)!important;border:1px dashed var(--border)!important;
-  border-radius:12px;}
-[data-testid="stFileUploader"] *{color:var(--text)!important;}
-[data-testid="stFileUploader"] button{background:var(--card2)!important;color:var(--text)!important;}
 
-/* bottoni */
-.stButton>button,.stDownloadButton>button,.stFormSubmitButton>button{background:var(--card2);
-  color:var(--text);border:1px solid var(--border);border-radius:10px;font-weight:500;}
-.stButton>button:hover,.stDownloadButton>button:hover{border-color:var(--accent);color:#fff;}
-.block-container [data-testid="stBaseButton-primary"],.block-container button[kind="primary"],
-.block-container [data-testid="stBaseButton-primaryFormSubmit"]{background:var(--accent)!important;
-  border:1px solid var(--accent)!important;color:#fff!important;}
-.block-container [data-testid="stBaseButton-primary"]:hover{background:var(--accent2)!important;}
-
-/* chat */
-[data-testid="stChatMessage"]{background:transparent;padding:.4rem 0;}
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]){background:var(--card);
-  border:1px solid var(--border);border-radius:14px;padding:.7rem 1rem;}
-[data-testid="stChatInput"]{background:var(--card)!important;border:1px solid var(--border)!important;
-  border-radius:16px!important;}
-[data-testid="stChatInput"] textarea{background:transparent!important;color:var(--text)!important;}
-[data-testid="stBottom"],[data-testid="stBottom"]>div{background:var(--bg)!important;}
-.hero{text-align:center;margin:3rem 0 1.5rem 0;}
-.hero h1{font-size:2.2rem;margin-bottom:.3rem;}
-.hero p{color:var(--muted)!important;font-size:1.05rem;}
-
-/* varie */
-[data-testid="stExpander"]{background:var(--card);border:1px solid var(--border);border-radius:12px;}
-[data-testid="stExpander"] summary,[data-testid="stExpander"] p{color:var(--text)!important;}
-[data-testid="stMetric"]{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:.7rem 1rem;}
-[data-testid="stMetricValue"],[data-testid="stMetricLabel"] p{color:var(--text)!important;}
-[data-testid="stForm"]{background:var(--card);border:1px solid var(--border);border-radius:14px;}
-[data-testid="stAlert"]{border-radius:12px;}
-code,pre{background:#0F0F0E!important;color:#F0E6DC!important;}
-.pagehead{margin-bottom:1rem;}
-.pagehead h2{margin:0;font-size:1.6rem;}
-.pagehead p{margin:.2rem 0 0 0;color:var(--muted)!important;}
-.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:1rem 1.2rem;margin:.4rem 0;}
-</style>
-"""
-
-def inject_css(wide=True):
-    st.markdown(BASE_CSS.replace("MAXW", "1150px" if wide else "800px"), unsafe_allow_html=True)
-
-def header(title, subtitle=""):
-    st.markdown(f'<div class="pagehead"><h2>{title}</h2><p>{subtitle}</p></div>', unsafe_allow_html=True)
-
-# =====================================================================
-#  SEGRETI E CHIAVI
-# =====================================================================
+# ============================ SECRETS / CHIAVI ============================
 def get_secret_val(name, default=""):
     try:
-        return st.secrets[name]
+        v = st.secrets.get(name, None)
     except Exception:
-        return os.environ.get(name, default)
+        v = None
+    if v is None:
+        v = os.environ.get(name, default)
+    return v if v is not None else default
+
 
 def get_keys(name):
     v = get_secret_val(name, "")
     if isinstance(v, (list, tuple)):
         items = [str(x) for x in v]
+    elif v and not isinstance(v, str) and hasattr(v, "__iter__"):
+        items = [str(x) for x in v]
     else:
         items = re.split(r"[,\n;]+", str(v))
-    return [k.strip().strip("\"'[] ") for k in items if k.strip().strip("\"'[] ")]
+    return [x.strip().strip("\"'") for x in items if x and x.strip()]
 
-# =====================================================================
-#  MOTORI AI (Groq + Gemini + OpenRouter, con failover)
-# =====================================================================
-def call_groq(messages, effort="medium", temp=0.5, max_tokens=4096):
-    from groq import Groq
-    keys = get_keys("GROQ_API_KEYS")
+
+# ============================ MOTORI AI ============================
+def call_groq(messages, effort="medium", temp=0.7, max_tokens=4096):
+    keys = get_keys("GROQ_API_KEYS") or get_keys("GROQ_API_KEY")
     if not keys:
-        raise RuntimeError("Nessuna chiave Groq configurata")
-    model = str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b"))
-    last = None
-    for key in random.sample(keys, len(keys)):
+        raise RuntimeError("nessuna chiave Groq")
+    model = str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b")
+    last = ""
+    for k in keys:
         try:
-            client = Groq(api_key=key)
-            resp = client.chat.completions.create(
-                model=model, messages=messages, temperature=temp, top_p=1,
-                max_completion_tokens=max_tokens, reasoning_effort=effort)
-            msg = resp.choices[0].message
-            return (msg.content or ""), (getattr(msg, "reasoning", None) or "")
+            payload = {"model": model, "messages": messages, "temperature": temp, "top_p": 1,
+                       "max_completion_tokens": max_tokens}
+            if "gpt-oss" in model:
+                payload["reasoning_effort"] = effort
+            r = requests.post("https://api.groq.com/openai/v1/chat/completions", json=payload,
+                              headers={"Authorization": "Bearer " + k}, timeout=120)
+            if r.status_code == 200:
+                msg = r.json()["choices"][0]["message"]
+                return (msg.get("content") or "").strip(), (msg.get("reasoning") or "").strip()
+            last = "Groq %s: %s" % (r.status_code, r.text[:160])
         except Exception as e:
-            last = e
-    raise RuntimeError(f"Groq: {last}")
+            last = "Groq: %s" % e
+    raise RuntimeError(last)
 
-def call_gemini(messages, temp=0.5, images=None, max_tokens=8192, model=None):
-    keys = get_keys("GEMINI_API_KEYS")
+
+def call_gemini(messages, temp=0.7, max_tokens=4096, images=None, model=None):
+    keys = get_keys("GEMINI_API_KEYS") or get_keys("GEMINI_API_KEY")
     if not keys:
-        raise RuntimeError("Nessuna chiave Gemini configurata")
-    model = str(model or get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
+        raise RuntimeError("nessuna chiave Gemini")
+    model = model or str(get_secret_val("GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash")
     system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     contents = []
     for m in messages:
         if m["role"] == "system":
             continue
-        role = "user" if m["role"] == "user" else "model"
-        contents.append({"role": role, "parts": [{"text": m["content"]}]})
-    if images and contents:
-        for mime, data in images:
-            contents[-1]["parts"].append(
-                {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}})
+        contents.append({"role": "model" if m["role"] == "assistant" else "user",
+                         "parts": [{"text": m["content"]}]})
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": "Procedi."}]}]
+    if images:
+        for idx in range(len(contents) - 1, -1, -1):
+            if contents[idx]["role"] == "user":
+                for mime, data in images:
+                    contents[idx]["parts"].append(
+                        {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}})
+                break
     payload = {"contents": contents,
-               "generationConfig": {"temperature": temp, "maxOutputTokens": max_tokens}}
+               "generationConfig": {"temperature": temp, "maxOutputTokens": max(max_tokens, 8192)}}
     if system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    last = None
-    for key in random.sample(keys, len(keys)):
+    last = ""
+    url = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model
+    for k in keys:
         try:
-            r = requests.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                              json=payload, timeout=120)
-            if r.status_code != 200:
-                last = f"HTTP {r.status_code}: {r.text[:200]}"
-                continue
-            parts = r.json()["candidates"][0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts)
-            if text.strip():
-                return text
-            last = "risposta vuota"
+            r = requests.post(url, json=payload, headers={"x-goog-api-key": k}, timeout=180)
+            if r.status_code == 200:
+                j = r.json()
+                parts = j.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                text = "".join(p.get("text", "") for p in parts).strip()
+                if text:
+                    return text, ""
+                last = "Gemini: risposta vuota"
+            else:
+                last = "Gemini %s: %s" % (r.status_code, r.text[:160])
         except Exception as e:
-            last = e
-    raise RuntimeError(f"Gemini: {last}")
+            last = "Gemini: %s" % e
+    raise RuntimeError(last)
 
-def call_openrouter(messages, temp=0.5, max_tokens=4096):
-    keys = get_keys("OPENROUTER_API_KEYS")
+
+def call_openrouter(messages, temp=0.7, max_tokens=4096):
+    keys = get_keys("OPENROUTER_API_KEYS") or get_keys("OPENROUTER_API_KEY")
     if not keys:
-        raise RuntimeError("Nessuna chiave OpenRouter configurata")
-    raw = str(get_secret_val("OPENROUTER_MODELS", "")).strip()
-    models = [m.strip() for m in raw.split(",") if m.strip()] or [
-        "deepseek/deepseek-r1-0528:free", "qwen/qwen3-235b-a22b:free",
-        "meta-llama/llama-3.3-70b-instruct:free"]
-    last = None
-    for model in models:
-        for key in random.sample(keys, len(keys)):
+        raise RuntimeError("nessuna chiave OpenRouter")
+    raw = str(get_secret_val("OPENROUTER_MODELS", "deepseek/deepseek-r1-0528:free, qwen/qwen3-235b-a22b:free"))
+    models = [m.strip() for m in re.split(r"[,\n]+", raw) if m.strip()]
+    last = ""
+    for k in keys:
+        for mdl in models:
             try:
                 r = requests.post("https://openrouter.ai/api/v1/chat/completions",
-                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                                  json={"model": model, "messages": messages,
-                                        "temperature": temp, "max_tokens": max_tokens},
-                                  timeout=120)
-                if r.status_code != 200:
-                    last = f"{model} HTTP {r.status_code}: {r.text[:150]}"
-                    continue
-                text = r.json()["choices"][0]["message"].get("content") or ""
-                text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
-                if text:
-                    return text, model
-                last = f"{model}: risposta vuota"
+                                  json={"model": mdl, "messages": messages, "temperature": temp,
+                                        "max_tokens": max_tokens},
+                                  headers={"Authorization": "Bearer " + k}, timeout=150)
+                if r.status_code == 200:
+                    msg = r.json()["choices"][0]["message"]
+                    text = (msg.get("content") or "").strip()
+                    if text:
+                        return text, (msg.get("reasoning") or "").strip()
+                    last = "OpenRouter %s: vuoto" % mdl
+                else:
+                    last = "OpenRouter %s %s" % (mdl, r.status_code)
             except Exception as e:
-                last = f"{model}: {e}"
-    raise RuntimeError(f"OpenRouter: {last}")
+                last = "OpenRouter: %s" % e
+    raise RuntimeError(last)
 
-def call_llm(messages, preferred_engine="Auto", reasoning_effort="medium", temp=0.5, images=None):
-    pe = str(preferred_engine)
-    top = pe.startswith("🚀")
+
+def call_llm(messages, preferred_engine=None, reasoning_effort=None, temp=0.6, images=None, max_tokens=4096):
+    eng = preferred_engine or st.session_state.get("engine", "Auto")
+    eff = reasoning_effort or st.session_state.get("effort", "medium")
+    pro = str(get_secret_val("GEMINI_PRO_MODEL", "gemini-2.5-pro") or "gemini-2.5-pro")
+
+    def g():
+        return call_gemini(messages, temp, max_tokens, images)
+
+    def gp():
+        return call_gemini(messages, temp, max_tokens, images, model=pro)
+
+    def q(e=None):
+        return call_groq(messages, e or eff, temp, max_tokens)
+
+    def o():
+        return call_openrouter(messages, temp, max_tokens)
+
     if images:
-        order = ["gemini"]
-    elif top:
-        order = ["pro", "openrouter", "groq", "gemini"]
-    elif pe.startswith("Google"):
-        order = ["gemini", "groq"]
+        steps = [("Gemini", g), ("Gemini Pro", gp)]
+    elif eng.startswith("Google"):
+        steps = [("Gemini", g), ("Groq gpt-oss-120b", q)]
+    elif eng.startswith("🚀"):
+        steps = [("Gemini Pro", gp), ("OpenRouter", o), ("Groq (high)", lambda: q("high")), ("Gemini", g)]
     else:
-        order = ["groq", "gemini"]
+        steps = [("Groq gpt-oss-120b", q), ("Gemini", g)]
     errors = []
-    for eng in order:
+    for label, fn in steps:
         try:
-            if eng == "pro":
-                pm = str(get_secret_val("GEMINI_PRO_MODEL", "gemini-2.5-pro"))
-                c = call_gemini(messages, temp, None, 16384, model=pm)
-                return c, "", "Gemini Pro · " + pm
-            if eng == "openrouter":
-                c, mdl = call_openrouter(messages, temp)
-                return c, "", "OpenRouter · " + mdl
-            if eng == "groq":
-                c, r = call_groq(messages, "high" if top else reasoning_effort, temp)
-                return c, r, "Groq · " + str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b"))
-            c = call_gemini(messages, temp, images)
-            return c, "", "Gemini · " + str(get_secret_val("GEMINI_MODEL", "gemini-2.5-flash"))
+            content, reasoning = fn()
+            if content:
+                return content, reasoning, label
+            errors.append("%s: risposta vuota" % label)
         except Exception as e:
-            errors.append(str(e))
+            errors.append("%s: %s" % (label, e))
     raise RuntimeError(" | ".join(errors))
 
-def ask(system, user, engine=None, effort=None, temp=0.5, images=None, show_engine=True):
-    msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    try:
-        c, _r, e = call_llm(msgs, engine or st.session_state.engine,
-                            effort or st.session_state.effort, temp, images)
-    except Exception as ex:
-        st.error(f"Errore AI: {ex}")
-        return None
-    if show_engine:
-        st.caption(f"Motore usato: {e}")
-    return c
 
-def clip(t, n=12000):
-    t = t or ""
-    return t if len(t) <= n else t[:n] + "\n[...testo troncato...]"
+def ask(prompt, system="", history=None, temp=0.5, images=None, effort=None, engine=None, max_tokens=4096):
+    msgs = []
+    if system:
+        msgs.append({"role": "system", "content": system})
+    if history:
+        msgs.extend(history)
+    msgs.append({"role": "user", "content": prompt})
+    content, reasoning, label = call_llm(msgs, engine, effort, temp, images, max_tokens)
+    st.session_state["last_engine"] = label
+    return content
+
+
+def run_ai(prompt, **kw):
+    try:
+        return ask(prompt, **kw)
+    except Exception as e:
+        st.error("⚠️ Nessun motore AI ha risposto: %s" % e)
+        return None
+
+
+# ============================ UTILITA' ============================
+def clip(t, n=6000):
+    t = str(t or "")
+    return t if len(t) <= n else t[:n] + " …"
+
 
 def strip_fences(t):
-    m = re.search(r"```[a-zA-Z]*\n(.*?)```", t, re.S)
-    return (m.group(1) if m else t).strip()
+    t = str(t or "").strip()
+    t = re.sub(r"^```[a-zA-Z0-9_+-]*\s*", "", t)
+    t = re.sub(r"\s*```$", "", t)
+    return t.strip()
+
 
 def plain(t):
-    t = re.sub(r"[*`#]", "", t or "")
-    return re.sub(r"\n{3,}", "\n\n", t).strip()
+    t = str(t or "")
+    t = t.replace("**", "").replace("__", "").replace("`", "")
+    t = re.sub(r"^#{1,6}\s*", "", t, flags=re.M)
+    return t.strip()
 
-# =====================================================================
-#  BACKEND PROMEMORIA / MEMORIA (Apps Script)
-# =====================================================================
-def api_call(action, payload=None):
+
+def cached(key, fn, ttl=30):
+    c = st.session_state.setdefault("_cache", {})
+    now = time.time()
+    if key in c and now - c[key][0] < ttl:
+        return c[key][1]
+    val = fn()
+    c[key] = (now, val)
+    return val
+
+
+def invalidate(*keys):
+    c = st.session_state.setdefault("_cache", {})
+    if not keys:
+        c.clear()
+    for k in keys:
+        c.pop(k, None)
+
+
+def set_page(p):
+    st.session_state["page"] = p
+
+
+# ============================ BACKEND (Apps Script) ============================
+def api_call(action, payload=None, timeout=45):
     url = str(get_secret_val("REMINDER_URL", "")).strip()
     token = str(get_secret_val("REMINDER_TOKEN", "")).strip()
     if not url:
-        return {"ok": False, "error": "REMINDER_URL non configurato nei Secrets"}
+        raise RuntimeError("REMINDER_URL non è configurato nei Secrets")
     body = {"token": token, "action": action}
     body.update(payload or {})
+    r = requests.post(url, json=body, timeout=timeout)
     try:
-        r = requests.post(url, json=body, timeout=40)
+        data = r.json()
+    except Exception:
+        raise RuntimeError("Il backend non ha risposto in JSON: controlla l'URL /exec, l'accesso 'Chiunque' e la nuova versione")
+    if isinstance(data, dict) and data.get("ok") is False:
+        raise RuntimeError(data.get("error") or "Errore del backend")
+    return data
+
+
+def save_chat_async(role, content, source="app"):
+    url = str(get_secret_val("REMINDER_URL", "")).strip()
+    token = str(get_secret_val("REMINDER_TOKEN", "")).strip()
+    if not url or not content:
+        return
+
+    def _w():
         try:
-            return r.json()
+            requests.post(url, json={"token": token, "action": "save_chat", "role": role,
+                                     "content": str(content)[:3000], "source": source}, timeout=30)
         except Exception:
-            return {"ok": False, "error": "Risposta non JSON: controlla che l'URL finisca con /exec "
-                                          "e che l'accesso sia 'Chiunque'"}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+            pass
+
+    threading.Thread(target=_w, daemon=True).start()
+
+
+def norm_rem(x):
+    def g(*ks):
+        for k in ks:
+            if x.get(k) not in (None, ""):
+                return str(x[k])
+        return ""
+    return {"id": g("id", "ID"), "due": g("due", "Scadenza", "scadenza"),
+            "message": g("message", "Messaggio", "messaggio"),
+            "status": g("status", "Stato", "stato").lower(), "repeat": g("repeat", "Ricorrenza", "ricorrenza")}
+
+
+def describe_rec(rec):
+    m = re.match(r"^(daily|weekly|monthly)(?::(\d{1,2}))?@(\d{1,2}):(\d{2})$", rec or "")
+    if not m:
+        return ""
+    t = "%02d:%s" % (int(m.group(3)), m.group(4))
+    if m.group(1) == "daily":
+        return "ogni giorno alle " + t
+    if m.group(1) == "weekly":
+        try:
+            return "ogni %s alle %s" % (GIORNI[int(m.group(2)) - 1], t)
+        except Exception:
+            return "ogni settimana alle " + t
+    return "ogni mese il giorno %s alle %s" % (m.group(2), t)
+
+
+def get_reminders(force=False):
+    if force:
+        invalidate("rem")
+
+    def f():
+        d = api_call("list")
+        items = d.get("reminders") or d.get("items") or d.get("data") or []
+        return [norm_rem(i) for i in items]
+    return cached("rem", f, 20)
+
 
 def get_memories(force=False):
-    if force or st.session_state.mem_cache is None:
-        r = api_call("get_memories")
-        st.session_state.mem_cache = (r.get("memories") or r.get("items") or []) if r.get("ok") else []
-    return st.session_state.mem_cache
+    if force:
+        invalidate("mem")
 
-def get_reminders():
-    r = api_call("list")
-    if not r.get("ok"):
-        return None, r.get("error", "errore")
-    return (r.get("reminders") or r.get("items") or []), ""
+    def f():
+        d = api_call("get_memories")
+        items = d.get("memories") or d.get("items") or d.get("data") or []
+        out = []
+        for i in items:
+            out.append({"id": str(i.get("id") or i.get("ID") or ""),
+                        "content": str(i.get("content") or i.get("memory") or i.get("text") or ""),
+                        "date": str(i.get("date") or i.get("Data_Registrazione") or "")})
+        return out
+    return cached("mem", f, 20)
 
-GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
-REMINDER_HINT = re.compile(r"\b(ricord\w*|promemoria|avvis\w*|sveglia\w*|allarm\w*|notific\w*|rammenta\w*)\b", re.I)
-MEMORY_RE = re.compile(r"^\s*(ricorda\s+che|ricordati\s+che|memorizza|tieni\s+a\s+mente|salva\s+in\s+memoria)\s*:?\s*(.+)$",
-                       re.I | re.S)
 
-def extract_and_schedule_reminder(text):
-    """Ritorna None se non è un promemoria, altrimenti {'ok':bool,'text':str}."""
-    if not REMINDER_HINT.search(text):
+def create_reminder(message, due, repeat="none"):
+    api_call("create", {"message": message, "due": due.strftime("%Y-%m-%d %H:%M:%S"), "repeat": repeat})
+    invalidate("rem")
+
+
+def extract_and_schedule_reminder(text, force=False):
+    """Restituisce un testo di conferma se è un promemoria, altrimenti None."""
+    if not force and not REM_HINT.search(text):
         return None
     now = datetime.now()
-    system = (
-        "Estrai un promemoria dal messaggio. Rispondi SOLO con JSON valido, senza altro testo: "
-        '{"is_reminder": true/false, "due_at": "YYYY-MM-DD HH:MM", "message": "testo breve da ricordare"}. '
-        f"Adesso è {now:%Y-%m-%d %H:%M} ({GIORNI[now.weekday()]}), fuso Europe/Rome. "
-        "Calcola due_at in ora italiana partendo da adesso (es. 'tra 5 minuti' = adesso + 5 minuti; "
-        "'domani alle 9' = domani 09:00; se manca l'ora usa 09:00). "
-        "Se il messaggio NON chiede di impostare un promemoria, metti is_reminder=false.")
-    data = None
+    system = ("Sei un parser di promemoria. Data e ora attuali (Europe/Rome): %s (%s). "
+              "Se il messaggio chiede di ricordare o avvisare qualcosa, rispondi SOLO con JSON: "
+              '{"reminder":true,"message":"cosa ricordare, breve","when":"yyyy-MM-dd HH:mm","repeat":"none"}. '
+              "repeat può essere none, daily, weekly o monthly. 'when' è la PRIMA volta, sempre nel futuro. "
+              'Se non è un promemoria rispondi {"reminder":false}.') % (now.strftime("%Y-%m-%d %H:%M"), GIORNI[now.weekday()])
     try:
-        c, _r, _e = call_llm([{"role": "system", "content": system}, {"role": "user", "content": text}],
-                             st.session_state.engine, "low", 0.1)
-        m = re.search(r"\{.*\}", c, re.S)
-        data = json.loads(m.group(0)) if m else None
-    except Exception:
-        data = None
-    if data is None:  # piccolo piano B: "tra N minuti/ore/giorni"
-        m = re.search(r"tra\s+(\d+)\s*(second|minut|or|giorn)", text.lower())
-        if not m:
+        raw = ask(text, system=system, temp=0, max_tokens=500)
+        m = re.search(r"\{.*\}", strip_fences(raw), re.S)
+        data = json.loads(m.group(0))
+        if not data.get("reminder"):
             return None
-        n, u = int(m.group(1)), m.group(2)
-        delta = {"second": timedelta(seconds=n), "minut": timedelta(minutes=n),
-                 "or": timedelta(hours=n), "giorn": timedelta(days=n)}[u]
-        data = {"is_reminder": True, "due_at": (now + delta).strftime("%Y-%m-%d %H:%M"), "message": text}
-    if not data.get("is_reminder"):
-        return None
-    try:
-        due = datetime.strptime(str(data.get("due_at", "")).strip()[:16], "%Y-%m-%d %H:%M")
+        due = datetime.strptime(str(data["when"]).strip(), "%Y-%m-%d %H:%M")
+        msg = str(data.get("message") or "Promemoria").strip()
+        rep = str(data.get("repeat") or "none").lower()
     except Exception:
-        return {"ok": False, "text": "Ho capito che vuoi un promemoria ma non l'orario. Riprova con es. «tra 10 minuti» o «domani alle 9»."}
+        return None
     if due < now - timedelta(minutes=1):
-        return {"ok": False, "text": f"L'orario {due:%d/%m/%Y %H:%M} è già passato. Riprova."}
-    msg = str(data.get("message") or text).strip()
-    r = api_call("create", {"due_at": due.strftime("%Y-%m-%d %H:%M"), "message": msg})
-    if r.get("ok"):
-        return {"ok": True, "text": f"✅ Promemoria impostato per **{due:%d/%m/%Y alle %H:%M}**: {msg}\n\nTi arriverà su Telegram."}
-    return {"ok": False, "text": f"❌ Non sono riuscito a salvare il promemoria: {r.get('error')}"}
+        return "⚠️ La data del promemoria è nel passato. Riprova indicando un momento futuro."
+    if rep not in ("none", "daily", "weekly", "monthly"):
+        rep = "none"
+    try:
+        create_reminder(msg, due, rep)
+    except Exception as e:
+        return "⚠️ Non sono riuscito a creare il promemoria: %s" % e
+    extra = {"daily": " (ogni giorno)", "weekly": " (ogni settimana)", "monthly": " (ogni mese)"}.get(rep, "")
+    return "✅ Promemoria impostato per il **%s**%s: %s" % (due.strftime("%d/%m/%Y %H:%M"), extra, msg)
 
-# =====================================================================
-#  EXPORT PDF / WORD
-# =====================================================================
+
+# ============================ EXPORT ============================
 def _latin(s):
-    rep = {"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "•": "-", "…": "...",
-           "€": "EUR", "→": "->", "✓": "v", "≥": ">=", "≤": "<=", "×": "x"}
-    for k, v in rep.items():
-        s = s.replace(k, v)
-    return s.encode("latin-1", "ignore").decode("latin-1")
+    s = str(s).replace("•", "-").replace("–", "-").replace("—", "-").replace("’", "'").replace("“", '"').replace("”", '"')
+    return s.encode("latin-1", "replace").decode("latin-1")
+
+
+def _wrap_long(s, n=70):
+    return re.sub(r"(\S{%d})(?=\S)" % n, r"\1 ", s)
+
 
 def create_pdf(title, text):
     from fpdf import FPDF
@@ -384,562 +436,184 @@ def create_pdf(title, text):
     pdf.set_auto_page_break(True, 15)
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 16)
-    pdf.multi_cell(0, 9, _latin(title) or "Report", new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(2)
-    for raw in (text or "").split("\n"):
-        line = _latin(raw.replace("**", "").replace("`", "")).rstrip()
-        line = re.sub(r"(\S{70})", r"\1 ", line)
-        if not line.strip():
+    pdf.multi_cell(0, 9, _wrap_long(_latin(title)), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3)
+    for line in str(text).split("\n"):
+        l = line.rstrip()
+        if l.startswith("#"):
+            pdf.set_font("Helvetica", "B", 12)
+            l = l.lstrip("# ").strip()
+        else:
+            pdf.set_font("Helvetica", "", 10.5)
+        l = _wrap_long(_latin(l.replace("**", "").replace("__", "").replace("`", "")))
+        if not l.strip():
             pdf.ln(3)
             continue
-        if line.startswith("#"):
-            pdf.set_font("Helvetica", "B", 13)
-            pdf.multi_cell(0, 8, line.lstrip("# ").strip() or " ", new_x="LMARGIN", new_y="NEXT")
-            pdf.set_font("Helvetica", "", 11)
-        else:
-            pdf.set_font("Helvetica", "", 11)
-            pdf.multi_cell(0, 6, line, new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(0, 5.8, l, new_x="LMARGIN", new_y="NEXT")
     return bytes(pdf.output())
 
+
 def create_docx(title, text):
-    from docx import Document
-    d = Document()
-    d.add_heading(title or "Report", 0)
-
-    def runs(p, s):
-        for i, part in enumerate(s.split("**")):
-            if part:
-                p.add_run(part).bold = (i % 2 == 1)
-
-    for raw in (text or "").split("\n"):
-        s = raw.rstrip()
-        if not s.strip() or re.match(r"^\s*\|?[\s\-:|]+\|?\s*$", s):
+    import docx
+    clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(text))
+    d = docx.Document()
+    d.add_heading(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(title)), 0)
+    for line in clean.split("\n"):
+        s = line.rstrip()
+        if not s.strip():
             continue
         if s.startswith("### "):
-            d.add_heading(s[4:], 3)
+            d.add_heading(s[4:].replace("**", ""), 3)
         elif s.startswith("## "):
-            d.add_heading(s[3:], 2)
+            d.add_heading(s[3:].replace("**", ""), 2)
         elif s.startswith("# "):
-            d.add_heading(s[2:], 1)
+            d.add_heading(s[2:].replace("**", ""), 1)
         elif re.match(r"^\s*[-*•]\s+", s):
-            runs(d.add_paragraph(style="List Bullet"), re.sub(r"^\s*[-*•]\s+", "", s))
+            d.add_paragraph(re.sub(r"^\s*[-*•]\s+", "", s).replace("**", ""), style="List Bullet")
         else:
-            runs(d.add_paragraph(), s)
-    buf = io.BytesIO()
-    d.save(buf)
-    return buf.getvalue()
+            d.add_paragraph(s.replace("**", ""))
+    b = io.BytesIO()
+    d.save(b)
+    return b.getvalue()
+
 
 def export_buttons(title, text, key):
-    if not text:
-        return
     c1, c2, c3 = st.columns(3)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    c1.download_button("⬇️ Markdown", data=str(text).encode("utf-8"), file_name="%s.md" % key,
+                       mime="text/markdown", key="dl_md_" + key, use_container_width=True)
     try:
-        c1.download_button("⬇️ PDF", create_pdf(title, text), f"report_{stamp}.pdf",
-                           "application/pdf", key=f"pdf_{key}", use_container_width=True)
+        c2.download_button("⬇️ PDF", data=create_pdf(title, text), file_name="%s.pdf" % key,
+                           mime="application/pdf", key="dl_pdf_" + key, use_container_width=True)
     except Exception as e:
-        c1.caption(f"PDF non disponibile: {e}")
+        c2.caption("PDF non disponibile: %s" % e)
     try:
-        c2.download_button("⬇️ Word", create_docx(title, text), f"report_{stamp}.docx",
-                           "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                           key=f"docx_{key}", use_container_width=True)
+        c3.download_button("⬇️ Word", data=create_docx(title, text), file_name="%s.docx" % key,
+                           mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                           key="dl_docx_" + key, use_container_width=True)
     except Exception as e:
-        c2.caption(f"Word non disponibile: {e}")
-    c3.download_button("⬇️ Testo (.md)", text.encode("utf-8"), f"report_{stamp}.md",
-                       "text/markdown", key=f"md_{key}", use_container_width=True)
+        c3.caption("Word non disponibile: %s" % e)
 
-# =====================================================================
-#  WEB: ricerca e estrazione articoli
-# =====================================================================
-UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
 
-def fetch_news_rss(topics, n=8):
+# ============================ WEB / NEWS ============================
+def fetch_news_rss(q, n=5):
     try:
         import feedparser
-        q = quote(topics + " when:1d")
-        feed = feedparser.parse(f"https://news.google.com/rss/search?q={q}&hl=it&gl=IT&ceid=IT:it")
-        return [{"title": e.get("title", ""), "url": e.get("link", ""),
-                 "snippet": re.sub(r"<[^>]+>", "", e.get("summary", ""))} for e in feed.entries[:n]]
+        from urllib.parse import quote
+        url = "https://news.google.com/rss/search?q=%s&hl=it&gl=IT&ceid=IT:it" % quote(q)
+        feed = feedparser.parse(url)
+        out = []
+        for e in feed.entries[:n]:
+            out.append({"title": e.get("title", ""), "link": e.get("link", ""),
+                        "summary": re.sub(r"<[^>]+>", " ", e.get("summary", "")).strip(),
+                        "published": e.get("published", "")})
+        return out
     except Exception:
         return []
 
-def web_search(query, n=6, news=False):
-    results = []
-    try:
-        from duckduckgo_search import DDGS
-        with DDGS() as d:
-            it = d.news(query, region="it-it", max_results=n) if news else d.text(query, region="it-it", max_results=n)
-            for r in it:
-                results.append({"title": r.get("title", ""),
-                                "url": r.get("url") or r.get("href") or r.get("link", ""),
-                                "snippet": r.get("body") or r.get("excerpt", "")})
-    except Exception:
-        pass
-    if not results:
-        results = fetch_news_rss(query.replace(" when:1d", ""), n)
-    return results[:n]
 
-def fetch_article(url, max_chars=3000):
+def web_search(q, n=6):
+    try:
+        try:
+            from duckduckgo_search import DDGS
+        except ImportError:
+            from ddgs import DDGS
+        with DDGS() as d:
+            res = list(d.text(q, region="it-it", max_results=n))
+        return [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")} for r in res]
+    except Exception:
+        return []
+
+
+def fetch_article(url, max_chars=3500):
     try:
         from bs4 import BeautifulSoup
-        r = requests.get(url, headers=UA, timeout=10)
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
         soup = BeautifulSoup(r.text, "html.parser")
-        for t in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
+        for t in soup(["script", "style", "nav", "footer", "header", "aside"]):
             t.decompose()
-        paras = [p.get_text(" ", strip=True) for p in soup.find_all("p")]
-        text = " ".join(p for p in paras if len(p) > 40)
+        text = " ".join(p.get_text(" ", strip=True) for p in soup.find_all("p"))
         return text[:max_chars]
     except Exception:
         return ""
 
-def gather_sources(query, n=6, news=False, full=True):
-    res = web_search(query, n, news)
-    if full and res:
-        with ThreadPoolExecutor(max_workers=5) as ex:
-            texts = list(ex.map(lambda r: fetch_article(r["url"]), res))
-        for r, t in zip(res, texts):
-            r["text"] = t if len(t) > 300 else r.get("snippet", "")
-    else:
-        for r in res:
-            r["text"] = r.get("snippet", "")
-    ctx = "\n\n".join(f"[{i+1}] {r['title']}\nURL: {r['url']}\n{r['text']}" for i, r in enumerate(res))
-    return res, clip(ctx, 16000)
 
-def show_sources(res):
-    if res:
-        with st.expander(f"🔗 Fonti ({len(res)})"):
-            for i, r in enumerate(res, 1):
-                st.markdown(f"{i}. [{r['title'] or r['url']}]({r['url']})")
+def gather_sources(query, n_web=5, n_news=5, deep=2):
+    items = []
+    if n_web:
+        for r in web_search(query, n_web):
+            items.append({"title": r["title"], "url": r["url"], "snippet": r["snippet"], "kind": "web"})
+    if n_news:
+        for r in fetch_news_rss(query, n_news):
+            items.append({"title": r["title"], "url": r["link"], "snippet": r.get("summary", ""), "kind": "news"})
+    for it in items[:deep]:
+        it["text"] = fetch_article(it["url"])
+    lines = []
+    for i, it in enumerate(items, 1):
+        body = it.get("text") or it.get("snippet", "")
+        lines.append("[%d] %s (%s)\n%s" % (i, it["title"], it["url"], clip(body, 1500)))
+    return "\n\n".join(lines), items
 
-# =====================================================================
-#  DIAGRAMMI MERMAID
-# =====================================================================
+
+def render_sources(items):
+    for i, it in enumerate(items, 1):
+        st.markdown("**[%d]** [%s](%s) · _%s_" % (i, it["title"] or it["url"], it["url"], it.get("kind", "")))
+
+
+# ============================ MERMAID / PYTHON ============================
 def render_mermaid(code, height=520):
-    safe = htmllib.escape(code)
-    page = f"""
-<div style="background:#1A1A18;border:1px solid #34342F;border-radius:12px;padding:12px;overflow:auto;">
-<pre class="mermaid" style="background:transparent;color:#ECEBE8;margin:0;">{safe}</pre></div>
-<script type="module">
-import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
-mermaid.initialize({{startOnLoad:true, theme:'dark', securityLevel:'loose'}});
-</script>"""
-    components.html(page, height=height, scrolling=True)
+    safe = json.dumps(code).replace("</", "<\\/")
+    html = (
+        "<div id='out' style='background:#1A1A18;border-radius:12px;padding:16px;color:#ECEBE8;"
+        "min-height:%dpx;overflow:auto;font-family:sans-serif'></div>"
+        "<script type='module'>"
+        "import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';"
+        "mermaid.initialize({startOnLoad:false, theme:'dark'});"
+        "try { const r = await mermaid.render('g1', %s); document.getElementById('out').innerHTML = r.svg; }"
+        "catch(e) { document.getElementById('out').innerText = 'Errore nel diagramma: ' + e.message; }"
+        "</script>" % (height - 40, safe)
+    )
+    components.html(html, height=height, scrolling=True)
 
-# =====================================================================
-#  PYTHON STUDIO
-# =====================================================================
+
 def execute_python_code(code, df=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    import numpy as np
-    import seaborn as sns
-    import plotly.express as px
-    import plotly.graph_objects as go
+    ns = {"pd": pd, "df": df, "plt": plt}
+    try:
+        import numpy as np
+        ns["np"] = np
+    except Exception:
+        pass
+    try:
+        import plotly.express as px
+        ns["px"] = px
+    except Exception:
+        pass
     plt.close("all")
-    plt.style.use("dark_background")
-    ns = {"pd": pd, "np": np, "plt": plt, "sns": sns, "px": px, "go": go, "df": df}
-    out = io.StringIO()
+    buf = io.StringIO()
     err = None
     try:
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(buf):
             exec(code, ns)
     except Exception:
         err = traceback.format_exc(limit=3)
     figs = [plt.figure(n) for n in plt.get_fignums()]
-    pfigs = [v for v in ns.values() if isinstance(v, go.Figure)]
-    tables = [ns[k] for k in ("risultato", "result") if isinstance(ns.get(k), pd.DataFrame)]
-    return {"stdout": out.getvalue(), "figs": figs, "pfigs": pfigs, "tables": tables, "error": err}
+    return buf.getvalue(), figs, ns.get("fig"), err
 
-# =====================================================================
-#  LOGIN
-# =====================================================================
-def check_password():
-    pw = str(get_secret_val("APP_PASSWORD", ""))
-    if not pw or st.session_state.auth:
-        return True
-    inject_css(wide=False)
-    st.markdown('<div class="hero"><h1>✨ AI Workspace</h1><p>Inserisci la password per entrare</p></div>',
-                unsafe_allow_html=True)
-    with st.form("login"):
-        p = st.text_input("Password", type="password")
-        ok = st.form_submit_button("Entra", type="primary")
-    if ok:
-        if p == pw:
-            st.session_state.auth = True
-            st.rerun()
-        else:
-            st.error("Password errata")
-    st.stop()
-
-# =====================================================================
-#  PAGINE
-# =====================================================================
-SUGGESTIONS = [
-    ("⏰ Imposta un promemoria", "Ricordami tra 10 minuti di fare una pausa"),
-    ("🔎 Cerca notizie", "Dammi le ultime notizie sull'intelligenza artificiale"),
-    ("✍️ Scrivi un testo", "Scrivi una email professionale per chiedere un appuntamento"),
-    ("💡 Spiega un concetto", "Spiegami in modo semplice come funziona l'inflazione"),
-]
-
-def page_chat():
-    prompt = st.session_state.pop("pending_prompt", None)
-    typed = st.chat_input("Scrivi un messaggio…")
-    prompt = typed or prompt
-
-    if st.session_state.chat:
-        top = st.columns([6, 1])
-        if top[1].button("🗑️ Nuova", help="Nuova conversazione", use_container_width=True):
-            st.session_state.chat = []
-            st.rerun()
-
-    for m in st.session_state.chat:
-        with st.chat_message(m["role"]):
-            st.markdown(m["content"])
-            if m.get("reasoning"):
-                with st.expander("🧠 Ragionamento"):
-                    st.markdown(m["reasoning"])
-            if m.get("engine"):
-                st.caption(m["engine"])
-
-    if not st.session_state.chat and not prompt:
-        st.markdown('<div class="hero"><h1>Ciao, come posso aiutarti?</h1>'
-                    '<p>Chiedimi qualsiasi cosa, oppure parti da un suggerimento.</p></div>',
-                    unsafe_allow_html=True)
-        cols = st.columns(2)
-        for i, (label, text) in enumerate(SUGGESTIONS):
-            if cols[i % 2].button(label, key=f"sug{i}", use_container_width=True):
-                st.session_state.pending_prompt = text
-                st.rerun()
-
-    if not prompt:
-        return
-
-    st.session_state.chat.append({"role": "user", "content": prompt})
-    with st.chat_message("user"):
-        st.markdown(prompt)
-
-    with st.chat_message("assistant"):
-        # 1) memoria a lungo termine
-        mm = MEMORY_RE.match(prompt)
-        if mm:
-            r = api_call("save_memory", {"content": mm.group(2).strip()})
-            if r.get("ok"):
-                get_memories(force=True)
-                reply = f"🧠 Memorizzato: {mm.group(2).strip()}"
-            else:
-                reply = f"❌ Non sono riuscito a salvare in memoria: {r.get('error')}"
-            st.markdown(reply)
-            st.session_state.chat.append({"role": "assistant", "content": reply})
-            return
-        # 2) promemoria
-        with st.spinner("Elaboro…"):
-            rem = extract_and_schedule_reminder(prompt)
-        if rem is not None:
-            st.markdown(rem["text"])
-            st.session_state.chat.append({"role": "assistant", "content": rem["text"]})
-            return
-        # 3) risposta AI
-        mems = get_memories()
-        mem_txt = "\n".join("- " + str(x.get("content", "")) for x in mems[-30:]) or "(nessuna)"
-        now = datetime.now()
-        system = (f"Sei un assistente AI personale, chiaro, utile e conciso. Rispondi in italiano salvo diversa richiesta. "
-                  f"Oggi è {GIORNI[now.weekday()]} {now:%d/%m/%Y}, ore {now:%H:%M}. "
-                  f"Informazioni che l'utente ti ha chiesto di ricordare:\n{mem_txt}")
-        msgs = [{"role": "system", "content": system}] + \
-               [{"role": m["role"], "content": m["content"]} for m in st.session_state.chat[-16:]]
-        with st.spinner("Sto pensando…"):
-            try:
-                content, reasoning, eng = call_llm(msgs, st.session_state.engine, st.session_state.effort, 0.6)
-            except Exception as e:
-                content, reasoning, eng = f"❌ Errore AI: {e}", "", ""
-        st.markdown(content)
-        if reasoning:
-            with st.expander("🧠 Ragionamento"):
-                st.markdown(reasoning)
-        if eng:
-            st.caption(eng)
-        st.session_state.chat.append({"role": "assistant", "content": content,
-                                      "reasoning": reasoning, "engine": eng})
-
-def page_team():
-    header("👥 Team Multi-Agente", "Reporter, Analyst e Reviewer lavorano in sequenza sul tuo argomento.")
-    topic = st.text_area("Argomento o domanda", height=100,
-                         placeholder="Es. Impatto dell'intelligenza artificiale sul mercato del lavoro in Italia")
-    c1, c2 = st.columns(2)
-    use_web = c1.checkbox("🌐 Il Reporter usa il web", value=True)
-    n = c2.slider("Fonti web", 3, 8, 5, disabled=not use_web)
-    if not st.button("🚀 Avvia il team", type="primary"):
-        if st.session_state.get("team_out"):
-            st.markdown("---")
-            st.markdown(st.session_state.team_out)
-            export_buttons(st.session_state.get("team_title", "Report"), st.session_state.team_out, "team")
-        return
-    if not topic.strip():
-        st.warning("Scrivi un argomento.")
-        return
-    eff = st.session_state.effort
-    try:
-        with st.status("📰 Reporter al lavoro…", expanded=False) as s:
-            ctx, res = "", []
-            if use_web:
-                res, ctx = gather_sources(topic, n)
-            m = [{"role": "system", "content": "Sei il Reporter: raccogli fatti verificabili e scrivi una bozza di report "
-                  "strutturata in italiano, citando le fonti con [numero]. Non inventare."},
-                 {"role": "user", "content": f"ARGOMENTO: {topic}\n\nFONTI:\n{ctx or '(nessuna fonte web: usa le tue conoscenze e dichiaralo)'}"}]
-            draft, _, e1 = call_llm(m, "Google Gemini", "medium", 0.4)
-            s.update(label=f"📰 Reporter completato ({e1})", state="complete")
-        with st.status("🔬 Analyst al lavoro…", expanded=False) as s:
-            m = [{"role": "system", "content": "Sei l'Analyst: analizza la bozza, individua trend, cause, rischi, "
-                  "opportunità e implicazioni pratiche. Sii critico e concreto, in italiano."},
-                 {"role": "user", "content": f"ARGOMENTO: {topic}\n\nBOZZA:\n{clip(draft)}"}]
-            analysis, _, e2 = call_llm(m, "Groq (gpt-oss-120b)", "high" if eff != "low" else "low", 0.4)
-            s.update(label=f"🔬 Analyst completato ({e2})", state="complete")
-        with st.status("✅ Reviewer al lavoro…", expanded=False) as s:
-            m = [{"role": "system", "content": "Sei il Reviewer: unisci bozza e analisi in un report finale chiaro, "
-                  "corretto e ben formattato in Markdown (titolo, sintesi, sezioni, conclusioni, fonti). "
-                  "Correggi errori e contraddizioni, rimuovi le ripetizioni."},
-                 {"role": "user", "content": f"ARGOMENTO: {topic}\n\nBOZZA:\n{clip(draft, 7000)}\n\nANALISI:\n{clip(analysis, 6000)}"}]
-            final, _, e3 = call_llm(m, st.session_state.engine, eff, 0.3)
-            s.update(label=f"✅ Reviewer completato ({e3})", state="complete")
-    except Exception as e:
-        st.error(f"Errore: {e}")
-        return
-    st.session_state.team_out = final
-    st.session_state.team_title = f"Report: {topic[:60]}"
-    st.markdown("---")
-    st.markdown(final)
-    show_sources(res)
-    with st.expander("📰 Bozza del Reporter"):
-        st.markdown(draft)
-    with st.expander("🔬 Analisi dell'Analyst"):
-        st.markdown(analysis)
-    export_buttons(st.session_state.team_title, final, "team")
-
-def page_dossier():
-    header("🔎 Web Search & Dossier", "Cerca sul web, legge gli articoli completi e scrive un dossier con fonti.")
-    q = st.text_input("Cosa vuoi cercare?", placeholder="Es. novità sui chip per intelligenza artificiale")
-    c1, c2, c3 = st.columns(3)
-    mode = c1.radio("Tipo", ["Web", "Notizie"], horizontal=True)
-    n = c2.slider("Numero fonti", 3, 8, 5)
-    full = c3.checkbox("Leggi articoli completi", value=True)
-    if st.button("🔍 Cerca e crea dossier", type="primary"):
-        if not q.strip():
-            st.warning("Scrivi cosa cercare.")
-            return
-        with st.spinner("Cerco e leggo le fonti…"):
-            res, ctx = gather_sources(q, n, mode == "Notizie", full)
-        if not res:
-            st.error("Nessun risultato trovato. Riprova con altre parole.")
-            return
-        with st.spinner("Scrivo il dossier…"):
-            out = ask("Sei un analista. Scrivi un dossier in italiano, in Markdown: titolo, sintesi esecutiva, punti chiave, "
-                      "approfondimenti, dati e numeri, conclusioni. Cita le fonti con [numero]. Non inventare.",
-                      f"RICERCA: {q}\n\nFONTI:\n{ctx}", temp=0.3)
-        if out:
-            st.session_state.dossier = (q, out, res)
-    if st.session_state.get("dossier"):
-        q0, out, res = st.session_state.dossier
-        st.markdown("---")
-        st.markdown(out)
-        show_sources(res)
-        export_buttons(f"Dossier: {q0[:60]}", out, "dossier")
-
-def get_transcript(vid):
-    from youtube_transcript_api import YouTubeTranscriptApi
-    langs = ["it", "en"]
-    if hasattr(YouTubeTranscriptApi, "get_transcript"):
-        data = YouTubeTranscriptApi.get_transcript(vid, languages=langs)
-        return " ".join(d["text"] for d in data)
-    data = YouTubeTranscriptApi().fetch(vid, languages=langs)
-    return " ".join((getattr(s, "text", None) or s["text"]) for s in data)
-
-def page_video():
-    header("🎬 Video Intelligence", "Incolla un link YouTube: trascrizione, riassunto e domande sul video.")
-    url = st.text_input("Link YouTube", placeholder="https://www.youtube.com/watch?v=...")
-    task = st.selectbox("Cosa vuoi ottenere?", ["Riassunto completo", "Punti chiave e takeaway",
-                                                "Capitoli con indice", "Domanda personalizzata"])
-    question = st.text_input("La tua domanda sul video") if task == "Domanda personalizzata" else ""
-    if st.button("▶️ Analizza video", type="primary"):
-        m = re.search(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})", url or "")
-        if not m:
-            st.warning("Link YouTube non valido.")
-            return
-        vid = m.group(1)
-        title = ""
-        try:
-            title = requests.get("https://www.youtube.com/oembed",
-                                 params={"url": f"https://www.youtube.com/watch?v={vid}", "format": "json"},
-                                 timeout=8).json().get("title", "")
-        except Exception:
-            pass
-        with st.spinner("Scarico la trascrizione…"):
-            try:
-                tr = get_transcript(vid)
-            except Exception as e:
-                st.error("Trascrizione non disponibile per questo video (sottotitoli disattivati o video bloccato). "
-                         f"Dettaglio: {str(e)[:200]}")
-                return
-        st.video(f"https://www.youtube.com/watch?v={vid}")
-        prompts = {
-            "Riassunto completo": "Scrivi un riassunto completo e ben strutturato del video.",
-            "Punti chiave e takeaway": "Elenca i punti chiave e i takeaway pratici.",
-            "Capitoli con indice": "Dividi il contenuto in capitoli con titolo e breve descrizione.",
-            "Domanda personalizzata": f"Rispondi a questa domanda basandoti solo sul video: {question}"}
-        with st.spinner("Analizzo…"):
-            out = ask("Sei un analista di contenuti video. Rispondi in italiano, in Markdown, basandoti solo sulla trascrizione.",
-                      f"TITOLO: {title}\n\nTRASCRIZIONE:\n{clip(tr, 24000)}\n\nCOMPITO: {prompts[task]}", temp=0.3)
-        if out:
-            st.session_state.video_out = (title or vid, out)
-        with st.expander("📜 Trascrizione completa"):
-            st.write(tr)
-    if st.session_state.get("video_out"):
-        t, out = st.session_state.video_out
-        st.markdown("---")
-        st.markdown(out)
-        export_buttons(f"Video: {t[:60]}", out, "video")
-
-@st.cache_data(ttl=120, show_spinner=False)
-def load_history(ticker, period, interval):
-    import yfinance as yf
-    return yf.Ticker(ticker).history(period=period, interval=interval)
-
-def page_markets():
-    header("📈 Mercati Live", "Prezzi e grafici in tempo quasi reale (dati Yahoo Finance).")
-    presets = {"S&P 500": "^GSPC", "Nasdaq": "^IXIC", "FTSE MIB": "FTSEMIB.MI", "Bitcoin": "BTC-USD",
-               "Ethereum": "ETH-USD", "Oro": "GC=F", "Petrolio": "CL=F", "EUR/USD": "EURUSD=X",
-               "Apple": "AAPL", "Nvidia": "NVDA", "Tesla": "TSLA"}
-    c1, c2, c3 = st.columns([3, 2, 1.5])
-    sel = c1.multiselect("Strumenti", list(presets), default=["S&P 500", "Bitcoin"])
-    extra = c2.text_input("Altri ticker", placeholder="MSFT, ENI.MI")
-    period = c3.selectbox("Periodo", ["1d", "5d", "1mo", "3mo", "6mo", "1y", "5y"], index=2)
-    kind = st.radio("Grafico", ["Candele", "Linea"], horizontal=True)
-    interval = {"1d": "5m", "5d": "30m"}.get(period, "1d" if period != "5y" else "1wk")
-    tickers = [presets[s] for s in sel] + [t.strip().upper() for t in extra.split(",") if t.strip()]
-    if not tickers:
-        st.info("Scegli almeno uno strumento.")
-        return
-    import plotly.graph_objects as go
-    summary, norm = [], go.Figure()
-    for t in tickers:
-        try:
-            h = load_history(t, period, interval)
-        except Exception as e:
-            st.warning(f"{t}: errore dati ({e})")
-            continue
-        if h is None or h.empty:
-            st.warning(f"{t}: nessun dato disponibile.")
-            continue
-        last, first = float(h["Close"].iloc[-1]), float(h["Close"].iloc[0])
-        chg = (last / first - 1) * 100 if first else 0
-        summary.append(f"{t}: ultimo {last:.2f}, variazione {chg:+.2f}% su {period}")
-        st.metric(t, f"{last:,.2f}", f"{chg:+.2f}%")
-        fig = go.Figure()
-        if kind == "Candele":
-            fig.add_trace(go.Candlestick(x=h.index, open=h["Open"], high=h["High"], low=h["Low"], close=h["Close"],
-                                         increasing_line_color="#5BBF8A", decreasing_line_color="#E5645A"))
-            fig.update_layout(xaxis_rangeslider_visible=False)
-        else:
-            fig.add_trace(go.Scatter(x=h.index, y=h["Close"], mode="lines", line=dict(color="#D97757", width=2)))
-        fig.update_layout(template="plotly_dark", paper_bgcolor="#141413", plot_bgcolor="#141413",
-                          height=340, margin=dict(l=10, r=10, t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
-        norm.add_trace(go.Scatter(x=h.index, y=h["Close"] / first * 100, mode="lines", name=t))
-    if len(summary) > 1:
-        st.markdown("**Confronto (base 100)**")
-        norm.update_layout(template="plotly_dark", paper_bgcolor="#141413", plot_bgcolor="#141413",
-                           height=340, margin=dict(l=10, r=10, t=10, b=10))
-        st.plotly_chart(norm, use_container_width=True)
-    if summary and st.button("🤖 Commento AI sui mercati", type="primary"):
-        with st.spinner("Analizzo…"):
-            out = ask("Sei un analista finanziario prudente. Commenta in italiano, in modo breve e chiaro, i dati forniti. "
-                      "Non dare consigli di investimento personalizzati.", "\n".join(summary), temp=0.4)
-        if out:
-            st.markdown(out)
 
 def read_table(f):
     name = f.name.lower()
+    data = f.getvalue()
     if name.endswith(".csv"):
-        return pd.read_csv(f, sep=None, engine="python")
-    return pd.read_excel(f)
-
-def page_python():
-    header("🐍 Python Data Studio", "Carica un file dati, chiedi un'analisi all'AI o scrivi il codice tu.")
-    up = st.file_uploader("File dati (CSV o Excel) — opzionale", type=["csv", "xlsx", "xls"])
-    df = None
-    if up is not None:
         try:
-            df = read_table(up)
-            st.caption(f"Caricato: {df.shape[0]} righe × {df.shape[1]} colonne (variabile `df`)")
-            st.dataframe(df.head(50), use_container_width=True)
-        except Exception as e:
-            st.error(f"Impossibile leggere il file: {e}")
-    req = st.text_input("Chiedi all'AI di scrivere il codice", placeholder="Es. grafico a barre delle vendite per mese")
-    if st.button("✨ Genera codice", type="primary"):
-        if not req.strip():
-            st.warning("Scrivi cosa vuoi ottenere.")
-        else:
-            info = ""
-            if df is not None:
-                info = f"DataFrame `df` con colonne e tipi:\n{df.dtypes.to_string()}\n\nPrime righe:\n{df.head(5).to_string()}"
-            with st.spinner("Scrivo il codice…"):
-                out = ask("Scrivi SOLO codice Python in un blocco ```python, senza spiegazioni. Sono già importati: pd, np, plt, "
-                          "sns, px, go, e la variabile df (può essere None). Per i grafici usa plt (matplotlib/seaborn) oppure "
-                          "plotly salvando la figura in una variabile (es. fig). Usa print() per i testi e salva le tabelle "
-                          "in una variabile chiamata risultato. Non leggere file dal disco.",
-                          f"{info}\n\nRICHIESTA: {req}", temp=0.2, show_engine=False)
-            if out:
-                st.session_state["ds_code"] = strip_fences(out)
-    code = st.text_area("Codice Python", key="ds_code", height=260,
-                        placeholder="print(df.describe())" if df is not None else "print('Ciao!')")
-    if st.button("▶️ Esegui codice", type="primary"):
-        if not code.strip():
-            st.warning("Non c'è codice da eseguire.")
-            return
-        with st.spinner("Eseguo…"):
-            res = execute_python_code(code, df)
-        if res["error"]:
-            st.error("Errore nel codice:")
-            st.code(res["error"])
-        if res["stdout"]:
-            st.code(res["stdout"])
-        for t in res["tables"]:
-            st.dataframe(t, use_container_width=True)
-            st.download_button("⬇️ Scarica tabella CSV", t.to_csv(index=False).encode("utf-8"),
-                               "risultato.csv", "text/csv")
-        for f in res["figs"]:
-            st.pyplot(f)
-        for f in res["pfigs"]:
-            st.plotly_chart(f, use_container_width=True)
+            return pd.read_csv(io.BytesIO(data))
+        except Exception:
+            return pd.read_csv(io.BytesIO(data), encoding="latin-1", sep=None, engine="python")
+    return pd.read_excel(io.BytesIO(data))
 
-def page_diagrams():
-    header("📊 Diagrammi & Mappe", "Descrivi un processo o un'idea: l'AI crea il diagramma.")
-    types = {"Flowchart (processo)": "flowchart TD", "Sequenza": "sequenceDiagram", "Mappa mentale": "mindmap",
-             "Gantt (pianificazione)": "gantt", "Classi": "classDiagram", "Database (ER)": "erDiagram",
-             "Timeline": "timeline", "Torta": "pie"}
-    c1, c2 = st.columns([3, 1.4])
-    desc = c1.text_area("Cosa vuoi rappresentare?", height=100,
-                        placeholder="Es. Processo di assunzione: candidatura, colloquio, offerta, onboarding")
-    tname = c2.selectbox("Tipo", list(types))
-    if st.button("✨ Genera diagramma", type="primary"):
-        if not desc.strip():
-            st.warning("Descrivi cosa vuoi rappresentare.")
-        else:
-            with st.spinner("Disegno…"):
-                out = ask("Genera SOLO codice Mermaid v10 valido, senza spiegazioni e senza ```. "
-                          f"Tipo di diagramma: {types[tname]}. Etichette in italiano, brevi; evita parentesi e caratteri "
-                          "speciali nei testi dei nodi (usa le virgolette se servono spazi o simboli).",
-                          desc, temp=0.2, show_engine=False)
-            if out:
-                st.session_state["mm_code"] = strip_fences(out)
-    code = st.text_area("Codice Mermaid (modificabile)", key="mm_code", height=200)
-    if code.strip():
-        render_mermaid(code)
-        st.download_button("⬇️ Scarica codice (.mmd)", code.encode("utf-8"), "diagramma.mmd")
-        st.caption("Se il diagramma non appare, modifica il codice sopra o rigenera: l'AI a volte sbaglia la sintassi.")
 
-def read_file_text(f):
+def extract_text(f):
     name = f.name.lower()
     data = f.getvalue()
     if name.endswith(".pdf"):
@@ -947,266 +621,782 @@ def read_file_text(f):
         r = PdfReader(io.BytesIO(data))
         return "\n".join((p.extract_text() or "") for p in r.pages)
     if name.endswith(".docx"):
-        from docx import Document
-        d = Document(io.BytesIO(data))
-        txt = "\n".join(p.text for p in d.paragraphs)
-        for t in d.tables:
-            for row in t.rows:
-                txt += "\n" + " | ".join(c.text for c in row.cells)
-        return txt
+        import docx
+        d = docx.Document(io.BytesIO(data))
+        return "\n".join(p.text for p in d.paragraphs)
     if name.endswith((".csv", ".xlsx", ".xls")):
-        f.seek(0)
         df = read_table(f)
-        return f"Tabella {df.shape[0]}x{df.shape[1]}\n{df.describe(include='all').to_string()}\n\nPrime righe:\n{df.head(30).to_string()}"
-    return data.decode("utf-8", errors="replace")
+        return "Colonne: %s\nRighe: %d\n\n%s" % (list(df.columns), len(df), df.head(200).to_csv(index=False))
+    return data.decode("utf-8", errors="ignore")
+
+
+# ============================ STILE / LAYOUT ============================
+def inject_css(wide=True):
+    css = """<style>
+.stApp{background:#141413;color:#ECEBE8}
+[data-testid="stHeader"]{background:transparent}
+#MainMenu,footer{visibility:hidden}
+.block-container{padding-top:2.2rem;padding-bottom:6rem}
+.stApp p,.stApp label,.stApp li,.stMarkdown{color:#ECEBE8}
+h1,h2,h3,h4{color:#ECEBE8!important;font-weight:600}
+[data-testid="stSidebar"]{background:#1A1A18;border-right:1px solid #2E2E2B}
+[data-testid="stSidebar"] .stButton>button{justify-content:flex-start;text-align:left;border:none;background:transparent;color:#ECEBE8;font-weight:400;padding:.45rem .7rem}
+[data-testid="stSidebar"] .stButton>button:hover{background:#262624}
+.stButton>button,.stDownloadButton>button,[data-testid="stFormSubmitButton"]>button{border-radius:10px;border:1px solid #3A3A36;background:#1F1F1D;color:#ECEBE8}
+.stButton>button:hover,.stDownloadButton>button:hover{border-color:#D97757;color:#D97757}
+.stButton>button[kind="primary"],.stButton>button[data-testid="stBaseButton-primary"],[data-testid="stFormSubmitButton"]>button[kind="primary"]{background:#D97757;border-color:#D97757;color:#141413;font-weight:600}
+.stButton>button[kind="primary"]:hover,.stButton>button[data-testid="stBaseButton-primary"]:hover{background:#E58A6C;color:#141413}
+[data-testid="stSidebar"] .stButton>button[kind="primary"],[data-testid="stSidebar"] .stButton>button[data-testid="stBaseButton-primary"]{background:rgba(217,119,87,.18);border:none;color:#D97757;font-weight:600}
+.stTextInput input,.stTextArea textarea,.stNumberInput input,.stDateInput input,.stTimeInput input{background:#1F1F1D!important;color:#ECEBE8!important;border:1px solid #3A3A36!important;border-radius:10px!important}
+[data-baseweb="select"]>div{background:#1F1F1D!important;color:#ECEBE8!important;border-color:#3A3A36!important;border-radius:10px!important}
+[data-testid="stChatInput"] textarea{color:#ECEBE8!important}
+[data-testid="stMetric"]{background:#1F1F1D;border:1px solid #2E2E2B;border-radius:12px;padding:12px 16px}
+[data-testid="stExpander"]{border:1px solid #2E2E2B;border-radius:12px;background:#1A1A18}
+.pg-title{font-size:1.9rem;font-weight:600;color:#ECEBE8;margin-bottom:.1rem}
+.pg-sub{color:#A8A69E;margin-bottom:1.2rem}
+.brand{font-size:1.25rem;font-weight:700;color:#D97757;padding:.2rem .4rem 1rem}
+.nav-group{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:#8A887F;padding:.9rem .5rem .2rem}
+.hero{text-align:center;margin:3rem 0 1.5rem}
+.hero h1{font-size:2.2rem;font-weight:600}
+.hero p{color:#A8A69E}
+.card{background:#1F1F1D;border:1px solid #2E2E2B;border-radius:14px;padding:14px 18px;margin-bottom:10px}
+.login-title{font-size:2rem;font-weight:700;color:#D97757;text-align:center;margin:3rem 0 1rem}
+</style>"""
+    css += "<style>.block-container{max-width:%s}</style>" % ("1200px" if wide else "820px")
+    st.markdown(css, unsafe_allow_html=True)
+
+
+def header(title, subtitle=""):
+    st.markdown("<div class='pg-title'>%s</div><div class='pg-sub'>%s</div>" % (title, subtitle),
+                unsafe_allow_html=True)
+
+
+def check_password():
+    pw = str(get_secret_val("APP_PASSWORD", "")).strip()
+    if not pw or st.session_state.get("authed"):
+        return True
+    st.markdown("<div class='login-title'>🔐 AI Team</div>", unsafe_allow_html=True)
+    with st.form("login"):
+        p = st.text_input("Password", type="password")
+        ok = st.form_submit_button("Entra", type="primary")
+    if ok:
+        if p == pw:
+            st.session_state["authed"] = True
+            st.rerun()
+        else:
+            st.error("Password errata")
+    return False
+
+
+def sidebar():
+    with st.sidebar:
+        st.markdown("<div class='brand'>🤖 AI Team</div>", unsafe_allow_html=True)
+        cur = st.session_state.get("page", HOME)
+        for group, items in NAV.items():
+            st.markdown("<div class='nav-group'>%s</div>" % group, unsafe_allow_html=True)
+            for p in items:
+                st.button(p, key="nav_" + p, on_click=set_page, args=(p,), use_container_width=True,
+                          type="primary" if p == cur else "secondary")
+        st.divider()
+        st.button(SETTINGS, key="nav_" + SETTINGS, on_click=set_page, args=(SETTINGS,), use_container_width=True,
+                  type="primary" if cur == SETTINGS else "secondary")
+        with st.expander("🤖 Motore AI"):
+            st.selectbox("Motore", ENGINES, key="engine")
+            st.select_slider("Ragionamento", options=["low", "medium", "high"], value="medium", key="effort")
+            st.caption("Ultimo usato: %s" % st.session_state.get("last_engine", "-"))
+
+
+# ============================ PAGINE ============================
+def page_home():
+    now = datetime.now()
+    h = now.hour
+    greet = "Buongiorno" if h < 13 else ("Buon pomeriggio" if h < 18 else "Buonasera")
+    header("%s 👋" % greet, "%s %d %s %d · %s" % (GIORNI[now.weekday()].capitalize(), now.day,
+                                                  MESI[now.month - 1], now.year, now.strftime("%H:%M")))
+    c = st.columns(4)
+    for col, (label, target) in zip(c, [("💬 Chiedi all'AI", CHAT), ("⏰ Nuovo promemoria", REMINDERS),
+                                        ("🔎 Cerca sul web", SEARCH), ("🌅 Briefing", BRIEFING)]):
+        col.button(label, key="home_" + target, on_click=set_page, args=(target,), use_container_width=True)
+    st.write("")
+
+    rems, mems = None, None
+    try:
+        rems = get_reminders()
+    except Exception as e:
+        st.warning("Backend non raggiungibile: %s" % e)
+    try:
+        mems = get_memories() if rems is not None else None
+    except Exception:
+        mems = None
+    pend = [r for r in (rems or []) if r["status"] == "in attesa"]
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Promemoria in attesa", len(pend) if rems is not None else "-")
+    m2.metric("Cose in memoria", len(mems) if mems is not None else "-")
+    m3.metric("Motore AI", st.session_state.get("engine", "Auto").split(" (")[0])
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("#### ⏰ Prossimi promemoria")
+        if rems is None:
+            st.caption("Non disponibili.")
+        elif not pend:
+            st.caption("Nessun promemoria in attesa.")
+        else:
+            for r in sorted(pend, key=lambda x: x["due"])[:6]:
+                rt = describe_rec(r["repeat"])
+                st.markdown("<div class='card'><b>%s</b><br><span style='color:#A8A69E'>%s%s</span></div>" % (
+                    r["message"], r["due"][:16], (" · 🔁 " + rt) if rt else ""), unsafe_allow_html=True)
+    with right:
+        st.markdown("#### 📈 Mercati")
+        quotes = {"FTSE MIB": "FTSEMIB.MI", "S&P 500": "^GSPC", "Bitcoin": "BTC-USD", "EUR/USD": "EURUSD=X"}
+
+        def load_quotes():
+            import yfinance as yf
+            out = {}
+            for name, sym in quotes.items():
+                try:
+                    hh = yf.Ticker(sym).history(period="5d")
+                    if len(hh) >= 2:
+                        last = float(hh["Close"].iloc[-1])
+                        prev = float(hh["Close"].iloc[-2])
+                        out[name] = (last, (last / prev - 1) * 100)
+                except Exception:
+                    pass
+            return out
+        try:
+            q = cached("quotes", load_quotes, 300)
+        except Exception:
+            q = {}
+        if not q:
+            st.caption("Dati di mercato non disponibili ora.")
+        else:
+            cols = st.columns(2)
+            for i, (name, (last, chg)) in enumerate(q.items()):
+                cols[i % 2].metric(name, "{:,.2f}".format(last), "%+.2f%%" % chg)
+
+    st.markdown("#### 📰 Notizie di oggi")
+    topic = st.text_input("Argomento", value="intelligenza artificiale", key="home_topic", label_visibility="collapsed")
+    news = cached("news_" + topic, lambda: fetch_news_rss(topic, 5), 600)
+    if not news:
+        st.caption("Nessuna notizia trovata.")
+    for n in news:
+        st.markdown("- [%s](%s)" % (n["title"], n["link"]))
+
+
+def page_chat():
+    msgs = st.session_state.setdefault("messages", [])
+    if not msgs:
+        st.markdown("<div class='hero'><h1>Come posso aiutarti oggi?</h1>"
+                    "<p>Scrivi una domanda, chiedimi un promemoria o salva qualcosa in memoria.</p></div>",
+                    unsafe_allow_html=True)
+        cols = st.columns(2)
+        for i, s in enumerate(SUGGESTIONS):
+            with cols[i % 2]:
+                st.button(s, key="sug%d" % i, use_container_width=True,
+                          on_click=lambda t=s: st.session_state.update(pending_prompt=t.split(" ", 1)[1]))
+    for m in msgs:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+            if m.get("engine"):
+                st.caption("⚙️ " + m["engine"])
+    if msgs:
+        if st.button("🗑️ Nuova chat", key="new_chat"):
+            st.session_state["messages"] = []
+            st.rerun()
+
+    typed = st.chat_input("Scrivi un messaggio…")
+    prompt = typed or st.session_state.pop("pending_prompt", None)
+    if not prompt:
+        return
+    msgs.append({"role": "user", "content": prompt})
+    save_chat_async("user", prompt)
+    with st.chat_message("user"):
+        st.markdown(prompt)
+    with st.chat_message("assistant"):
+        answer, engine, reasoning = None, "", ""
+        mm = MEM_RE.match(prompt.strip())
+        if mm:
+            try:
+                api_call("save_memory", {"content": mm.group(1).strip()})
+                invalidate("mem")
+                answer = "🧠 Ok, lo ricorderò: **%s**" % mm.group(1).strip()
+            except Exception as e:
+                answer = "⚠️ Non sono riuscito a salvare in memoria: %s" % e
+        if answer is None:
+            with st.spinner("Controllo se è un promemoria…"):
+                answer = extract_and_schedule_reminder(prompt)
+        if answer is None:
+            memo = ""
+            try:
+                memo = "\n".join("- " + x["content"] for x in get_memories()[-20:])
+            except Exception:
+                pass
+            now = datetime.now()
+            system = ("Sei un assistente AI personale, preciso e cordiale. Rispondi in italiano, in modo chiaro, "
+                      "usando Markdown quando serve. Data e ora attuali: %s %s.%s" % (
+                          GIORNI[now.weekday()], now.strftime("%d/%m/%Y %H:%M"),
+                          ("\nCose che sai dell'utente:\n" + memo) if memo else ""))
+            hist = [{"role": m["role"], "content": m["content"]} for m in msgs[:-1][-12:]]
+            try:
+                with st.spinner("Sto pensando…"):
+                    content, reasoning, engine = call_llm(
+                        [{"role": "system", "content": system}] + hist + [{"role": "user", "content": prompt}])
+                st.session_state["last_engine"] = engine
+                answer = content
+            except Exception as e:
+                answer = "⚠️ Nessun motore AI ha risposto: %s" % e
+        st.markdown(answer)
+        if reasoning:
+            with st.expander("💭 Ragionamento"):
+                st.markdown(reasoning)
+        if engine:
+            st.caption("⚙️ " + engine)
+    msgs.append({"role": "assistant", "content": answer, "engine": engine})
+    save_chat_async("assistant", answer)
+
+
+def page_team():
+    header(TEAM, "Reporter → Analyst → Reviewer lavorano in sequenza sul tuo compito.")
+    task = st.text_area("Compito per il team", height=110, key="team_task",
+                        placeholder="Es. Analizza il mercato italiano delle auto elettriche e dammi 3 raccomandazioni")
+    use_web = st.checkbox("Il Reporter cerca fonti sul web", value=True)
+    if st.button("🚀 Avvia il team", type="primary") and task.strip():
+        ctx, items = "", []
+        with st.status("Il team sta lavorando…", expanded=True) as status:
+            if use_web:
+                st.write("🔎 Reporter: cerco le fonti…")
+                ctx, items = gather_sources(task, 5, 4, 2)
+            st.write("📝 Reporter: scrivo la bozza…")
+            rep = run_ai("Compito: %s\n\nFonti:\n%s" % (task, ctx or "nessuna fonte disponibile"),
+                         system=REPORTER_SYS, temp=0.4, max_tokens=5000)
+            if not rep:
+                status.update(label="Errore", state="error")
+                return
+            st.write("📊 Analyst: analizzo la bozza…")
+            ana = run_ai("Compito: %s\n\nBozza:\n%s" % (task, rep), system=ANALYST_SYS, temp=0.3, max_tokens=4000)
+            if not ana:
+                status.update(label="Errore", state="error")
+                return
+            st.write("✅ Reviewer: revisione finale…")
+            fin = run_ai("Compito: %s\n\nBozza:\n%s\n\nAnalisi:\n%s" % (task, rep, ana),
+                         system=REVIEWER_SYS, temp=0.2, max_tokens=6000)
+            if not fin:
+                status.update(label="Errore", state="error")
+                return
+            status.update(label="Lavoro completato", state="complete")
+        st.session_state["team"] = {"task": task, "rep": rep, "ana": ana, "fin": fin, "items": items}
+    t = st.session_state.get("team")
+    if t:
+        tabs = st.tabs(["📄 Documento finale", "📝 Reporter", "📊 Analyst", "🔗 Fonti"])
+        with tabs[0]:
+            st.markdown(t["fin"])
+            export_buttons("Team: " + t["task"][:60], t["fin"], "team")
+        with tabs[1]:
+            st.markdown(t["rep"])
+        with tabs[2]:
+            st.markdown(t["ana"])
+        with tabs[3]:
+            if t["items"]:
+                render_sources(t["items"])
+            else:
+                st.caption("Nessuna fonte usata.")
+
+
+def page_search():
+    header(SEARCH, "Cerca sul web e nelle notizie, poi genera un dossier con le fonti.")
+    q = st.text_input("Argomento da cercare", key="srch_q", placeholder="Es. mercato auto elettriche Italia")
+    c1, c2, c3 = st.columns(3)
+    nweb = c1.slider("Risultati web", 0, 10, 5)
+    nnews = c2.slider("Notizie", 0, 10, 5)
+    deep = c3.slider("Articoli da leggere", 0, 4, 2)
+    fmt = st.selectbox("Formato", ["Dossier completo", "Riassunto breve", "Elenco puntato dei fatti chiave"])
+    if st.button("🔎 Cerca e genera", type="primary") and q.strip():
+        with st.spinner("Cerco e leggo le fonti…"):
+            ctx, items = gather_sources(q, nweb, nnews, deep)
+        if not items:
+            st.warning("Nessuna fonte trovata. Prova con altre parole.")
+            return
+        with st.spinner("Scrivo il documento…"):
+            out = run_ai("Argomento: %s\nFormato richiesto: %s\n\nFonti:\n%s" % (q, fmt, ctx),
+                         system=DOSSIER_SYS, temp=0.3, max_tokens=6000)
+        if out:
+            st.session_state["dossier"] = (q, out, items)
+    res = st.session_state.get("dossier")
+    if res:
+        st.markdown(res[1])
+        export_buttons("Dossier: " + res[0][:60], res[1], "dossier")
+        with st.expander("🔗 Fonti"):
+            render_sources(res[2])
+
+
+def get_transcript(video_id):
+    from youtube_transcript_api import YouTubeTranscriptApi
+    langs = ["it", "en"]
+    err = None
+    try:
+        api = YouTubeTranscriptApi()
+        if hasattr(api, "fetch"):
+            fetched = api.fetch(video_id, languages=langs)
+            return " ".join((s.text if hasattr(s, "text") else s["text"]) for s in fetched)
+    except Exception as e:
+        err = e
+    try:
+        data = YouTubeTranscriptApi.get_transcript(video_id, languages=langs)
+        return " ".join(d["text"] for d in data)
+    except Exception as e2:
+        raise RuntimeError(str(err or e2))
+
+
+def page_video():
+    header(VIDEO, "Riassunti, punti chiave e quiz da un video YouTube.")
+    url = st.text_input("Link del video YouTube", key="yt_url")
+    mode = st.selectbox("Cosa vuoi ottenere", ["Riassunto", "Punti chiave e azioni", "Capitoli con timestamp indicativi",
+                                               "Quiz di 5 domande", "Analisi critica"])
+    manual = st.text_area("Se la trascrizione automatica non funziona, incollala qui (facoltativo)", height=100,
+                          key="yt_manual")
+    if st.button("🎬 Analizza il video", type="primary"):
+        m = re.search(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})", url or "")
+        text = manual.strip()
+        if m:
+            st.image("https://img.youtube.com/vi/%s/hqdefault.jpg" % m.group(1), width=320)
+        if not text:
+            if not m:
+                st.error("Link non valido.")
+                return
+            try:
+                with st.spinner("Scarico la trascrizione…"):
+                    text = get_transcript(m.group(1))
+            except Exception as e:
+                st.error("Trascrizione non disponibile (YouTube spesso blocca i server cloud): %s. "
+                         "Incolla la trascrizione a mano nel riquadro sopra." % str(e)[:200])
+                return
+        with st.spinner("Analizzo…"):
+            out = run_ai("Modalità: %s\n\nTrascrizione:\n%s" % (mode, clip(text, 30000)),
+                         system="Sei un analista di contenuti video. Rispondi in italiano con Markdown ben "
+                                "strutturato, seguendo esattamente la modalità richiesta.", temp=0.3, max_tokens=5000)
+        if out:
+            st.session_state["video_out"] = out
+    if st.session_state.get("video_out"):
+        st.markdown(st.session_state["video_out"])
+        export_buttons("Video Intelligence", st.session_state["video_out"], "video")
+
+
+def page_markets():
+    header(MARKETS, "Grafici da Yahoo Finance.")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    sym = c1.text_input("Simbolo", value="AAPL", key="mk_sym").strip().upper()
+    period = c2.selectbox("Periodo", ["1d", "5d", "1mo", "3mo", "6mo", "1y", "5y"], index=2, key="mk_per")
+    interval = c3.selectbox("Intervallo", ["1m", "5m", "15m", "1h", "1d", "1wk"], index=4, key="mk_int")
+    st.caption("Esempi: AAPL, TSLA, FTSEMIB.MI, ENI.MI, ^GSPC, BTC-USD, EURUSD=X. "
+               "Gli intervalli da 1m a 1h funzionano solo con periodi brevi (1d, 5d, 1mo).")
+    ma = st.checkbox("Mostra media mobile a 20 periodi", value=True)
+    if not sym:
+        return
+    try:
+        import yfinance as yf
+        import plotly.graph_objects as go
+        from plotly.subplots import make_subplots
+        with st.spinner("Scarico i dati…"):
+            h = yf.Ticker(sym).history(period=period, interval=interval)
+    except Exception as e:
+        st.error("Errore nel download dei dati: %s" % e)
+        return
+    if h is None or h.empty:
+        st.warning("Nessun dato: controlla il simbolo e la combinazione periodo/intervallo.")
+        return
+    last = float(h["Close"].iloc[-1])
+    first = float(h["Close"].iloc[0])
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Ultimo prezzo", "{:,.2f}".format(last), "%+.2f%%" % ((last / first - 1) * 100))
+    m2.metric("Massimo", "{:,.2f}".format(float(h["High"].max())))
+    m3.metric("Minimo", "{:,.2f}".format(float(h["Low"].min())))
+    m4.metric("Punti dati", len(h))
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.75, 0.25], vertical_spacing=0.03)
+    fig.add_trace(go.Candlestick(x=h.index, open=h["Open"], high=h["High"], low=h["Low"], close=h["Close"],
+                                 name=sym), row=1, col=1)
+    if ma and len(h) >= 20:
+        fig.add_trace(go.Scatter(x=h.index, y=h["Close"].rolling(20).mean(), name="MM20",
+                                 line=dict(color="#D97757", width=1.5)), row=1, col=1)
+    if "Volume" in h.columns:
+        fig.add_trace(go.Bar(x=h.index, y=h["Volume"], name="Volume", marker_color="#6B6A63"), row=2, col=1)
+    fig.update_layout(template="plotly_dark", paper_bgcolor="#141413", plot_bgcolor="#141413", height=620,
+                      xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10), showlegend=False)
+    st.plotly_chart(fig, use_container_width=True)
+    if st.button("🤖 Commento AI sull'andamento", key="mk_ai"):
+        summary = h["Close"].describe().to_string()
+        out = run_ai("Simbolo %s, periodo %s, intervallo %s. Primo %.2f, ultimo %.2f.\nStatistiche:\n%s\n\n"
+                     "Commenta l'andamento in modo prudente e didattico (non è consulenza finanziaria)." % (
+                         sym, period, interval, first, last, summary),
+                     system="Sei un analista di mercato. Rispondi in italiano, breve e prudente.", temp=0.4)
+        if out:
+            st.markdown(out)
+
+
+def page_studio():
+    header(STUDIO, "Carica un file di dati, chiedi un'analisi o scrivi codice Python.")
+    f = st.file_uploader("Carica CSV o Excel", type=["csv", "xlsx", "xls"], key="ds_file")
+    if f is not None:
+        try:
+            st.session_state["ds_df"] = read_table(f)
+        except Exception as e:
+            st.error("Impossibile leggere il file: %s" % e)
+    df = st.session_state.get("ds_df")
+    if df is None:
+        st.info("Carica un file per iniziare.")
+        return
+    st.dataframe(df.head(100), use_container_width=True)
+    with st.expander("📋 Statistiche"):
+        st.dataframe(df.describe(include="all").transpose(), use_container_width=True)
+    req = st.text_area("Cosa vuoi analizzare o disegnare?", height=90, key="ds_req",
+                       placeholder="Es. Mostra l'andamento mensile delle vendite e una tabella dei top 5 prodotti")
+    if st.button("🤖 Genera il codice", type="primary") and req.strip():
+        info = "Colonne e tipi:\n%s\n\nPrime righe:\n%s" % (df.dtypes.to_string(), df.head(5).to_string())
+        out = run_ai("Richiesta: %s\n\n%s" % (req, info),
+                     system="Scrivi SOLO codice Python eseguibile, senza spiegazioni e senza ```. Il DataFrame è già "
+                            "caricato nella variabile df; sono già disponibili pd, np, plt, px. Usa print() per testi e "
+                            "tabelle, matplotlib (plt) per grafici oppure plotly salvando la figura nella variabile fig. "
+                            "Non leggere file e non usare input().", temp=0.1, max_tokens=3000)
+        if out:
+            st.session_state["ds_code"] = strip_fences(out)
+    code = st.text_area("Codice Python (modificabile)", value=st.session_state.get("ds_code", ""), height=240,
+                        key="ds_code_area")
+    if st.button("▶️ Esegui", key="ds_run") and code.strip():
+        stdout, figs, pfig, err = execute_python_code(code, df.copy())
+        if stdout:
+            st.code(stdout)
+        for fg in figs:
+            st.pyplot(fg)
+        if pfig is not None and hasattr(pfig, "to_plotly_json"):
+            st.plotly_chart(pfig, use_container_width=True)
+        if err:
+            st.error("Errore nel codice:")
+            st.code(err)
+
+
+def page_diagrams():
+    header(DIAGRAMS, "Descrivi un processo e ottieni un diagramma Mermaid modificabile.")
+    kind = st.selectbox("Tipo", ["Flowchart", "Sequence diagram", "Mind map", "Gantt", "Class diagram",
+                                 "ER diagram", "State diagram"])
+    desc = st.text_area("Descrizione", height=110, key="mm_desc",
+                        placeholder="Es. Processo di gestione di un ordine online, dal carrello alla consegna")
+    if st.button("📊 Genera il diagramma", type="primary") and desc.strip():
+        out = run_ai("Tipo di diagramma: %s\nDescrizione: %s" % (kind, desc),
+                     system="Scrivi SOLO codice Mermaid valido (versione 10), senza spiegazioni e senza ```. "
+                            "Usa etichette brevi in italiano, senza caratteri speciali o parentesi nelle etichette.",
+                     temp=0.2, max_tokens=2500)
+        if out:
+            st.session_state["mm_area"] = strip_fences(out)
+    st.text_area("Codice Mermaid (modificabile)", height=220, key="mm_area")
+    code = st.session_state.get("mm_area", "")
+    if code.strip():
+        render_mermaid(code)
+
 
 def page_files():
-    header("📄 Analisi File & Report", "Carica documenti, tabelle o immagini e ottieni analisi ed export.")
-    files = st.file_uploader("File", accept_multiple_files=True,
-                             type=["pdf", "docx", "txt", "md", "csv", "xlsx", "xls", "png", "jpg", "jpeg", "webp"])
-    task = st.selectbox("Cosa vuoi fare?", ["Riassunto", "Punti chiave e azioni da fare", "Analisi critica",
-                                            "Estrai dati in tabella", "Domanda personalizzata"])
-    q = st.text_input("La tua domanda") if task == "Domanda personalizzata" else ""
-    if st.button("🔬 Analizza", type="primary"):
+    header(FILES, "Carica documenti o immagini: riassunti, analisi, domande e report.")
+    files = st.file_uploader("File (PDF, Word, Excel, CSV, TXT, immagini)", accept_multiple_files=True,
+                             type=["pdf", "docx", "xlsx", "xls", "csv", "txt", "md", "png", "jpg", "jpeg"], key="fa_files")
+    task = st.selectbox("Cosa vuoi fare", ["Riassunto", "Analisi dettagliata", "Punti chiave e azioni da fare",
+                                           "Rispondi a una domanda", "Report professionale"])
+    question = st.text_area("Domanda o istruzioni aggiuntive (facoltativo)", height=80, key="fa_q")
+    if st.button("📄 Elabora", type="primary"):
         if not files:
             st.warning("Carica almeno un file.")
             return
-        text, images = "", []
+        texts, images = [], []
         for f in files:
-            if f.name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                mime = "image/png" if f.name.lower().endswith(".png") else \
-                       "image/webp" if f.name.lower().endswith(".webp") else "image/jpeg"
-                images.append((mime, f.getvalue()))
-            else:
-                try:
-                    text += f"\n\n=== FILE: {f.name} ===\n{read_file_text(f)}"
-                except Exception as e:
-                    st.warning(f"{f.name}: impossibile leggere ({e})")
-        prompts = {"Riassunto": "Scrivi un riassunto chiaro e strutturato.",
-                   "Punti chiave e azioni da fare": "Elenca i punti chiave e le azioni concrete da fare.",
-                   "Analisi critica": "Fai un'analisi critica: punti di forza, debolezze, rischi, incoerenze.",
-                   "Estrai dati in tabella": "Estrai i dati principali e presentali in tabelle Markdown.",
-                   "Domanda personalizzata": f"Rispondi a questa domanda: {q}"}
-        with st.spinner("Analizzo… (le immagini usano Gemini)"):
-            out = ask("Sei un analista di documenti. Rispondi in italiano, in Markdown, basandoti solo sui contenuti forniti.",
-                      f"{clip(text, 20000) or '(nessun testo, vedi immagini)'}\n\nCOMPITO: {prompts[task]}",
-                      temp=0.3, images=images or None)
+            if f.name.lower().endswith((".png", ".jpg", ".jpeg")):
+                images.append(("image/png" if f.name.lower().endswith(".png") else "image/jpeg", f.getvalue()))
+                continue
+            try:
+                texts.append("=== %s ===\n%s" % (f.name, extract_text(f)))
+            except Exception as e:
+                st.warning("Non riesco a leggere %s: %s" % (f.name, e))
+        body = clip("\n\n".join(texts), 40000)
+        with st.spinner("Elaboro…"):
+            out = run_ai("Compito: %s\nIstruzioni: %s\n\nContenuto dei file:\n%s" % (task, question or "nessuna", body or "(solo immagini)"),
+                         system="Sei un analista di documenti. Rispondi in italiano con Markdown ben strutturato. "
+                                "Basati solo sul contenuto fornito.", temp=0.3, images=images or None, max_tokens=6000)
         if out:
-            st.session_state.file_out = out
-    if st.session_state.get("file_out"):
-        st.markdown("---")
-        st.markdown(st.session_state.file_out)
-        export_buttons("Analisi documento", st.session_state.file_out, "file")
+            st.session_state["fa_out"] = (task, out)
+    res = st.session_state.get("fa_out")
+    if res:
+        st.markdown(res[1])
+        export_buttons("Report: " + res[0], res[1], "report")
 
-def page_competitor():
-    header("🎯 Competitor Radar & SWOT", "Confronto con i concorrenti e analisi SWOT basata su notizie recenti.")
-    me = st.text_input("La tua azienda / prodotto", placeholder="Es. Tesla")
-    comp = st.text_input("Concorrenti (separati da virgola)", placeholder="Es. BYD, Volkswagen, Stellantis")
-    sector = st.text_input("Settore (facoltativo)", placeholder="Es. auto elettriche")
-    web = st.checkbox("🌐 Cerca notizie recenti sul web", value=True)
-    if st.button("🎯 Genera analisi", type="primary"):
-        names = [x.strip() for x in comp.split(",") if x.strip()]
-        if not me.strip() or not names:
-            st.warning("Inserisci la tua azienda e almeno un concorrente.")
-            return
-        ctx, allres = "", []
-        if web:
-            with st.spinner("Raccolgo notizie…"):
-                for nme in [me.strip()] + names[:5]:
-                    res = web_search(f"{nme} {sector}".strip(), 4, news=True)
-                    allres += res
-                    ctx += f"\n\n### {nme}\n" + "\n".join(f"- {r['title']}: {r.get('snippet','')[:250]}" for r in res)
-        with st.spinner("Preparo l'analisi…"):
-            out = ask("Sei un consulente di strategia. Scrivi in italiano, in Markdown: 1) Panoramica del mercato, "
-                      "2) Tabella comparativa (Markdown) tra l'azienda e i concorrenti, 3) Analisi SWOT dell'azienda "
-                      "(Punti di forza, Debolezze, Opportunità, Minacce), 4) Radar: mosse recenti dei concorrenti, "
-                      "5) Raccomandazioni strategiche. Basati sulle notizie fornite e sulle tue conoscenze, "
-                      "segnalando cosa è incerto.",
-                      f"AZIENDA: {me}\nCONCORRENTI: {', '.join(names)}\nSETTORE: {sector or 'non indicato'}\n\n"
-                      f"NOTIZIE RECENTI:{clip(ctx, 9000) or ' (non disponibili)'}", temp=0.4)
+
+def page_radar():
+    header(RADAR, "Analisi competitiva con SWOT e grafico radar.")
+    c1, c2 = st.columns(2)
+    me = c1.text_input("La tua azienda / prodotto", key="rd_me")
+    sector = c2.text_input("Settore", key="rd_sector")
+    comps = st.text_input("Concorrenti (separati da virgola)", key="rd_comps")
+    if st.button("🎯 Analizza", type="primary") and me.strip():
+        names = [c.strip() for c in comps.split(",") if c.strip()]
+        ctxs, items = [], []
+        with st.spinner("Raccolgo informazioni…"):
+            for n in [me] + names[:4]:
+                ctx, its = gather_sources("%s %s" % (n, sector), 3, 3, 1)
+                ctxs.append("### %s\n%s" % (n, ctx))
+                items.extend(its)
+        base = "Azienda: %s\nSettore: %s\nConcorrenti: %s\n\nInformazioni raccolte:\n%s" % (
+            me, sector, ", ".join(names) or "da individuare", clip("\n\n".join(ctxs), 20000))
+        with st.spinner("Scrivo l'analisi…"):
+            out = run_ai(base, system="Sei un analista strategico. In italiano, Markdown: 1) Sintesi, 2) SWOT in 4 elenchi, "
+                                      "3) Tabella di confronto con i concorrenti, 4) Opportunità, 5) Minacce, "
+                                      "6) Raccomandazioni. Non inventare dati: segnala le incertezze.",
+                         temp=0.3, max_tokens=6000)
+        scores = None
+        if out and names:
+            raw = run_ai(base, system='Rispondi SOLO con JSON: {"assi":["Prezzo","Qualità","Innovazione","Brand","Servizio"],'
+                                      '"punteggi":{"Nome":[1-10,...]}} con un punteggio 1-10 stimato per ogni azienda '
+                                      "(la tua e i concorrenti) su ogni asse.", temp=0, max_tokens=800)
+            try:
+                scores = json.loads(re.search(r"\{.*\}", strip_fences(raw or ""), re.S).group(0))
+            except Exception:
+                scores = None
         if out:
-            st.session_state.comp_out = (me, out, allres)
-    if st.session_state.get("comp_out"):
-        me0, out, allres = st.session_state.comp_out
-        st.markdown("---")
-        st.markdown(out)
-        show_sources(allres)
-        export_buttons(f"Competitor Radar: {me0}", out, "comp")
+            st.session_state["radar"] = (me, out, scores, items)
+    res = st.session_state.get("radar")
+    if res:
+        st.markdown(res[1])
+        sc = res[2]
+        if sc and sc.get("assi") and sc.get("punteggi"):
+            try:
+                import plotly.graph_objects as go
+                fig = go.Figure()
+                axes = sc["assi"]
+                for name, vals in sc["punteggi"].items():
+                    fig.add_trace(go.Scatterpolar(r=list(vals) + [vals[0]], theta=list(axes) + [axes[0]],
+                                                  fill="toself", name=name))
+                fig.update_layout(template="plotly_dark", paper_bgcolor="#141413", height=480,
+                                  polar=dict(radialaxis=dict(range=[0, 10])))
+                st.plotly_chart(fig, use_container_width=True)
+                st.caption("Punteggi stimati dall'AI: sono indicativi.")
+            except Exception:
+                pass
+        export_buttons("Competitor Radar: " + res[0], res[1], "radar")
+        with st.expander("🔗 Fonti"):
+            render_sources(res[3])
+
 
 def page_briefing():
-    header("🌅 Daily Briefing", "Anteprima del briefing e invio immediato su Telegram.")
-    st.info("Il briefing automatico delle 8:00 parte da Google Apps Script, anche a PC spento. "
-            "Qui puoi vederne un'anteprima o inviarlo subito.")
-    topics = st.text_input("Argomenti", value="intelligenza artificiale OR tecnologia OR mercati finanziari")
-    if st.button("📰 Genera anteprima", type="primary"):
+    header(BRIEFING, "Le notizie che ti interessano, riassunte dall'AI.")
+    topics = st.text_input("Argomenti (separati da virgola)", value="intelligenza artificiale, economia italiana, tecnologia",
+                           key="br_topics")
+    if st.button("🌅 Genera il briefing", type="primary"):
+        blocks = []
         with st.spinner("Leggo le notizie…"):
-            news = fetch_news_rss(topics, 8)
-            rems, _err = get_reminders()
-            today = datetime.now().strftime("%Y-%m-%d")
-            todays = [f"{r.get('due_at','')[11:16]} - {r.get('message','')}" for r in (rems or [])
-                      if str(r.get("due_at", "")).startswith(today)]
-        if not news:
-            st.error("Nessuna notizia trovata.")
+            for t in [x.strip() for x in topics.split(",") if x.strip()]:
+                n = fetch_news_rss(t + " when:1d", 5) or fetch_news_rss(t, 5)
+                if n:
+                    blocks.append("%s\n%s" % (t.upper(), "\n".join("- " + i["title"] for i in n)))
+        if not blocks:
+            st.warning("Nessuna notizia trovata.")
             return
-        with st.spinner("Scrivo il briefing…"):
-            out = ask("Sei un assistente personale. Scrivi un briefing mattutino in italiano, breve (max 1500 caratteri), "
-                      "in testo semplice con elenchi puntati. Sezioni: Notizie chiave (2 righe ciascuna, perché conta), "
-                      "Promemoria di oggi, Un consiglio per la giornata.",
-                      "NOTIZIE:\n" + "\n".join("- " + n["title"] for n in news) +
-                      "\n\nPROMEMORIA DI OGGI:\n" + ("\n".join(todays) or "Nessuno"), temp=0.4)
+        out = run_ai("\n\n".join(blocks),
+                     system="Scrivi un briefing in italiano: per ogni argomento 2-3 righe di sintesi, poi 3 punti chiave "
+                            "della giornata. Usa Markdown.", temp=0.3, max_tokens=3000)
         if out:
-            links = "\n".join(n["url"] for n in news[:5])
-            st.session_state.brief = (plain(out), links)
-    if st.session_state.get("brief"):
-        text, links = st.session_state.brief
-        st.markdown('<div class="card">' + htmllib.escape(text).replace("\n", "<br>") + "</div>", unsafe_allow_html=True)
-        if st.button("📨 Invia su Telegram ora", type="primary"):
-            r = api_call("send_telegram", {"text": f"🌅 BRIEFING DEL {datetime.now():%d/%m/%Y}\n\n{text}\n\n🔗 Link:\n{links}"})
-            if r.get("ok"):
-                st.success("Inviato! Controlla Telegram.")
-            else:
-                st.error(f"Errore: {r.get('error')}")
+            st.session_state["briefing"] = out
+    b = st.session_state.get("briefing")
+    if b:
+        st.markdown(b)
+        c1, c2 = st.columns(2)
+        with c1:
+            export_buttons("Daily Briefing", b, "briefing")
+        if c2.button("📲 Invia su Telegram", key="br_send"):
+            try:
+                api_call("send_telegram", {"text": "🌅 Briefing\n\n" + clip(plain(b), 3800)})
+                st.success("Inviato su Telegram.")
+            except Exception as e:
+                st.error("Invio non riuscito: %s" % e)
+    st.caption("Il briefing automatico delle 8:00 arriva già da solo su Telegram dallo script.")
+
 
 def page_reminders():
-    header("⏰ Promemoria", "Ti arrivano su Telegram all'ora scelta, anche con PC e browser chiusi.")
-    default = datetime.now() + timedelta(minutes=10)
-    with st.form("new_rem"):
-        c1, c2 = st.columns(2)
-        d = c1.date_input("Data", value=default.date())
-        t = c2.time_input("Ora", value=default.time().replace(second=0, microsecond=0))
-        msg = st.text_input("Messaggio", placeholder="Es. Chiamare il commercialista")
-        go_ = st.form_submit_button("➕ Aggiungi promemoria", type="primary")
-    if go_:
+    header(REMINDERS, "Arrivano su Telegram anche con il PC spento.")
+    st.markdown("#### ➕ Nuovo promemoria")
+    msg = st.text_input("Cosa devo ricordarti?", key="rem_msg")
+    st.session_state.setdefault("rem_date", date.today())
+    st.session_state.setdefault("rem_time", (datetime.now() + timedelta(minutes=10)).time().replace(second=0, microsecond=0))
+    c1, c2, c3 = st.columns(3)
+    d = c1.date_input("Data", key="rem_date")
+    t = c2.time_input("Ora", key="rem_time")
+    rep_label = c3.selectbox("Ripeti", ["Mai", "Ogni giorno", "Ogni settimana", "Ogni mese"], key="rem_rep")
+    if st.button("💾 Crea promemoria", type="primary", key="rem_create"):
         due = datetime.combine(d, t)
+        rep = {"Mai": "none", "Ogni giorno": "daily", "Ogni settimana": "weekly", "Ogni mese": "monthly"}[rep_label]
         if not msg.strip():
-            st.warning("Scrivi il messaggio.")
-        elif due < datetime.now() - timedelta(minutes=1):
-            st.warning("L'orario scelto è già passato.")
+            st.warning("Scrivi cosa devo ricordarti.")
+        elif rep == "none" and due <= datetime.now():
+            st.warning("La data/ora è nel passato.")
         else:
-            r = api_call("create", {"due_at": due.strftime("%Y-%m-%d %H:%M"), "message": msg.strip()})
-            if r.get("ok"):
-                st.success(f"Promemoria creato per {due:%d/%m/%Y %H:%M}")
-            else:
-                st.error(f"Errore: {r.get('error')}")
-    st.markdown("#### In attesa")
-    rems, err = get_reminders()
-    if rems is None:
-        st.error(f"Impossibile leggere i promemoria: {err}")
+            try:
+                create_reminder(msg.strip(), due, rep)
+                st.success("Promemoria creato per il %s." % due.strftime("%d/%m/%Y %H:%M"))
+            except Exception as e:
+                st.error("Errore: %s" % e)
+    st.markdown("**Oppure scrivi in italiano:**")
+    nl = st.text_input("Es. Ricordami ogni lunedì alle 9 di inviare il report", key="rem_nl")
+    if st.button("✨ Crea da frase", key="rem_nl_btn") and nl.strip():
+        with st.spinner("Interpreto la frase…"):
+            res = extract_and_schedule_reminder(nl, force=True)
+        if res:
+            st.markdown(res)
+        else:
+            st.warning("Non ho capito la data/ora. Prova a essere più preciso.")
+    st.divider()
+    try:
+        rems = get_reminders(force=True)
+    except Exception as e:
+        st.error("Non riesco a leggere i promemoria: %s" % e)
         return
-    if not rems:
-        st.caption("Nessun promemoria in attesa. Puoi anche scriverlo in chat: «Ricordami tra 10 minuti di…»")
-    for r in sorted(rems, key=lambda x: x.get("due_at", "")):
+    pend = sorted([r for r in rems if r["status"] == "in attesa"], key=lambda x: x["due"])
+    st.markdown("#### ⏳ In attesa (%d)" % len(pend))
+    if not pend:
+        st.caption("Nessun promemoria in attesa.")
+    for r in pend:
         c1, c2 = st.columns([6, 1])
-        c1.markdown(f'<div class="card"><b>{htmllib.escape(str(r.get("due_at","")))}</b><br>'
-                    f'{htmllib.escape(str(r.get("message","")))}</div>', unsafe_allow_html=True)
-        if c2.button("🗑️", key=f"delr_{r.get('id')}", help="Elimina"):
-            api_call("delete", {"id": r.get("id")})
-            st.rerun()
+        rt = describe_rec(r["repeat"])
+        c1.markdown("<div class='card'><b>%s</b><br><span style='color:#A8A69E'>%s%s</span></div>" % (
+            r["message"], r["due"][:16], (" · 🔁 " + rt) if rt else ""), unsafe_allow_html=True)
+        if c2.button("🗑️", key="rd_" + r["id"], help="Elimina"):
+            try:
+                api_call("delete", {"id": r["id"]})
+                invalidate("rem")
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+    past = [r for r in rems if r["status"] != "in attesa"][-15:]
+    if past:
+        with st.expander("📜 Storico (inviati ed errori)"):
+            for r in reversed(past):
+                icon = "✅" if r["status"] == "inviato" else "⚠️"
+                st.markdown("%s %s · %s" % (icon, r["due"][:16], r["message"]))
+
 
 def page_memory():
-    header("🧠 Memoria", "Cose che l'assistente ricorda sempre di te. In chat puoi scrivere «Ricorda che…».")
-    with st.form("new_mem"):
-        txt = st.text_area("Nuova informazione da ricordare", height=80,
-                           placeholder="Es. Mi chiamo Manuel e lavoro nel settore finanziario")
-        ok = st.form_submit_button("💾 Salva in memoria", type="primary")
-    if ok and txt.strip():
-        r = api_call("save_memory", {"content": txt.strip()})
-        if r.get("ok"):
-            get_memories(force=True)
-            st.success("Salvato!")
-        else:
-            st.error(f"Errore: {r.get('error')}")
-    mems = get_memories(force=True)
-    st.markdown(f"#### Ricordi salvati ({len(mems)})")
+    header(MEMORY, "Le cose che l'AI ricorda di te (usate in chat e su Telegram).")
+    new = st.text_input("Aggiungi un ricordo", key="mem_new", placeholder="Es. Preferisco risposte brevi")
+    if st.button("💾 Salva", type="primary", key="mem_save") and new.strip():
+        try:
+            api_call("save_memory", {"content": new.strip()})
+            invalidate("mem")
+            st.success("Salvato.")
+        except Exception as e:
+            st.error("Errore: %s" % e)
+    try:
+        mems = get_memories(force=True)
+    except Exception as e:
+        st.error("Non riesco a leggere la memoria: %s" % e)
+        return
+    st.markdown("#### Ricordi (%d)" % len(mems))
     if not mems:
-        st.caption("Ancora nessun ricordo.")
+        st.caption("Nessun ricordo salvato.")
     for m in mems:
         c1, c2 = st.columns([6, 1])
-        c1.markdown(f'<div class="card">{htmllib.escape(str(m.get("content","")))}<br>'
-                    f'<span style="color:#A8A69F;font-size:.8rem">{htmllib.escape(str(m.get("created_at","")))}</span></div>',
-                    unsafe_allow_html=True)
-        if c2.button("🗑️", key=f"delm_{m.get('id')}", help="Dimentica"):
-            api_call("delete_memory", {"id": m.get("id")})
-            get_memories(force=True)
-            st.rerun()
+        c1.markdown("<div class='card'>%s<br><span style='color:#A8A69E;font-size:.8rem'>%s</span></div>" % (
+            m["content"], m["date"][:16]), unsafe_allow_html=True)
+        if c2.button("🗑️", key="mdel_" + m["id"], help="Elimina"):
+            try:
+                api_call("delete_memory", {"id": m["id"]})
+                invalidate("mem")
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+
+
+def page_history():
+    header(HISTORY, "Tutte le conversazioni (app e Telegram) salvate nel tuo Google Sheet.")
+    c1, c2, c3 = st.columns([3, 1, 1])
+    q = c1.text_input("Cerca nel testo", key="h_q")
+    src = c2.selectbox("Fonte", ["Tutte", "app", "telegram"], key="h_src")
+    lim = c3.selectbox("Quanti", [50, 100, 200, 500], index=1, key="h_lim")
+    try:
+        d = api_call("get_chats", {"q": q, "limit": lim})
+    except Exception as e:
+        st.error("Non riesco a leggere la cronologia: %s. Hai fatto la nuova versione dello script?" % e)
+        return
+    items = d.get("chats") or d.get("items") or d.get("data") or []
+    if src != "Tutte":
+        items = [i for i in items if i.get("source") == src]
+    st.caption("%d messaggi" % len(items))
+    if items:
+        df = pd.DataFrame(items)[["date", "source", "role", "content"]]
+        st.download_button("⬇️ Scarica CSV", data=df.to_csv(index=False).encode("utf-8"),
+                           file_name="cronologia.csv", mime="text/csv", key="h_dl")
+    for i in items:
+        role = "user" if i.get("role") == "user" else "assistant"
+        with st.chat_message(role):
+            st.markdown(i.get("content", ""))
+            st.caption("%s · %s" % (str(i.get("date", ""))[:16], i.get("source", "")))
+    st.divider()
+    with st.expander("⚠️ Zona pericolosa"):
+        ok = st.checkbox("Confermo di voler cancellare TUTTA la cronologia", key="h_confirm")
+        if st.button("🗑️ Cancella tutto", key="h_clear", disabled=not ok):
+            try:
+                api_call("clear_chats")
+                st.success("Cronologia cancellata.")
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+
 
 def page_settings():
-    header("⚙️ Impostazioni", "Stato dei servizi e strumenti di controllo.")
-    st.markdown("#### Collegamento backend (Google Apps Script)")
-    c1, c2 = st.columns(2)
-    if c1.button("🔌 Verifica connessione", use_container_width=True):
-        r = api_call("ping")
-        if r.get("ok"):
-            st.success(f"Connesso · versione {r.get('version')} · ora server {r.get('time')}")
-            if r.get("sheet_url"):
-                st.markdown(f"📗 [Apri il foglio Google]({r['sheet_url']})")
-        else:
-            st.error(f"Non connesso: {r.get('error')}")
-    if c2.button("🧪 Invia Test Telegram Ora", type="primary", use_container_width=True):
-        r = api_call("create", {"due_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                                "message": "🧪 Test dall'app AI Workspace: funziona!"})
-        if r.get("ok"):
-            st.success("Test registrato. Il messaggio arriva su Telegram entro circa 1 minuto.")
-        else:
-            st.error(f"Errore: {r.get('error')}")
-    st.markdown("#### Motori AI")
-    st.write(f"- Chiavi Groq configurate: **{len(get_keys('GROQ_API_KEYS'))}** · modello `{get_secret_val('GROQ_MODEL', 'openai/gpt-oss-120b')}`")
-    st.write(f"- Chiavi Gemini configurate: **{len(get_keys('GEMINI_API_KEYS'))}** · modello `{get_secret_val('GEMINI_MODEL', 'gemini-2.5-flash')}`")
-    st.write(f"- Chiavi OpenRouter configurate: **{len(get_keys('OPENROUTER_API_KEYS'))}** (facoltativo, per la modalità 🚀 Potente)")
-    st.caption("Motore e livello di ragionamento si scelgono nella barra laterale.")
-    if st.button("🩺 Prova i motori AI"):
-        for name in ["Groq (gpt-oss-120b)", "Google Gemini", "🚀 Potente (modelli top)"]:
-            try:
-                c, _r, e = call_llm([{"role": "user", "content": "Rispondi solo: OK"}], name, "low", 0)
-                st.success(f"{name}: risponde ({e})")
-            except Exception as ex:
-                st.error(f"{name}: {str(ex)[:250]}")
-    st.markdown("#### Sessione")
-    c1, c2 = st.columns(2)
-    if c1.button("🗑️ Cancella conversazione chat", use_container_width=True):
-        st.session_state.chat = []
-        st.success("Conversazione cancellata.")
-    if str(get_secret_val("APP_PASSWORD", "")) and c2.button("🚪 Esci", use_container_width=True):
-        st.session_state.auth = False
+    header(SETTINGS, "Stato dei collegamenti.")
+
+    def flag(ok):
+        return "✅" if ok else "❌"
+    st.markdown("- %s Chiavi Groq: %d" % (flag(get_keys("GROQ_API_KEYS") or get_keys("GROQ_API_KEY")),
+                                          len(get_keys("GROQ_API_KEYS") or get_keys("GROQ_API_KEY"))))
+    st.markdown("- %s Chiavi Gemini: %d" % (flag(get_keys("GEMINI_API_KEYS") or get_keys("GEMINI_API_KEY")),
+                                            len(get_keys("GEMINI_API_KEYS") or get_keys("GEMINI_API_KEY"))))
+    st.markdown("- %s Chiavi OpenRouter (facoltative): %d" % (flag(get_keys("OPENROUTER_API_KEYS")),
+                                                              len(get_keys("OPENROUTER_API_KEYS"))))
+    st.markdown("- %s REMINDER_URL" % flag(bool(get_secret_val("REMINDER_URL", ""))))
+    st.markdown("- %s REMINDER_TOKEN" % flag(bool(get_secret_val("REMINDER_TOKEN", ""))))
+    st.markdown("- %s APP_PASSWORD" % flag(bool(get_secret_val("APP_PASSWORD", ""))))
+    c1, c2, c3 = st.columns(3)
+    if c1.button("🔌 Test backend", key="st_ping"):
+        try:
+            r = api_call("ping")
+            st.success("Backend OK · promemoria in attesa: %s" % r.get("pending", "?"))
+        except Exception as e:
+            st.error(str(e))
+    if c2.button("📲 Test Telegram", key="st_tg"):
+        try:
+            api_call("send_telegram", {"text": "✅ Test dall'app: Telegram funziona."})
+            st.success("Messaggio inviato.")
+        except Exception as e:
+            st.error(str(e))
+    if c3.button("🧹 Svuota cache", key="st_cache"):
+        invalidate()
+        st.success("Cache svuotata.")
+    if st.button("🤖 Test AI", key="st_ai"):
+        out = run_ai("Rispondi con una sola frase: dimmi quale motore sei.", max_tokens=200)
+        if out:
+            st.success("%s (motore: %s)" % (out, st.session_state.get("last_engine", "-")))
+    if get_secret_val("APP_PASSWORD", "") and st.button("🚪 Esci", key="st_logout"):
+        st.session_state["authed"] = False
         st.rerun()
-    st.caption(f"Ora attuale dell'app: {datetime.now():%d/%m/%Y %H:%M} (Europe/Rome)")
+
 
 PAGES = {
-    "💬 Chat Assistente": page_chat, "👥 Team Multi-Agente": page_team,
-    "🔎 Web Search & Dossier": page_dossier, "🎬 Video Intelligence": page_video,
-    "📈 Mercati Live": page_markets, "🐍 Python Data Studio": page_python,
-    "📊 Diagrammi & Mappe": page_diagrams, "📄 Analisi File & Report": page_files,
-    "🎯 Competitor Radar & SWOT": page_competitor, "🌅 Daily Briefing": page_briefing,
-    "⏰ Promemoria": page_reminders, "🧠 Memoria": page_memory, SETTINGS_PAGE: page_settings,
+    HOME: page_home, CHAT: page_chat, TEAM: page_team, SEARCH: page_search, VIDEO: page_video,
+    MARKETS: page_markets, STUDIO: page_studio, DIAGRAMS: page_diagrams, FILES: page_files,
+    RADAR: page_radar, BRIEFING: page_briefing, REMINDERS: page_reminders, MEMORY: page_memory,
+    HISTORY: page_history, SETTINGS: page_settings,
 }
 
-# =====================================================================
-#  AVVIO: login, sidebar, pagina
-# =====================================================================
-check_password()
 
-def set_page(p):
-    st.session_state.page = p
+def main():
+    st.session_state.setdefault("page", HOME)
+    inject_css(wide=st.session_state["page"] != CHAT)
+    if not check_password():
+        st.stop()
+    sidebar()
+    PAGES.get(st.session_state["page"], page_home)()
 
-with st.sidebar:
-    st.markdown('<div class="brand"><div class="brand-mark">✨</div><div>'
-                '<div class="brand-name">AI Workspace</div>'
-                '<div class="brand-sub">Il tuo team AI personale</div></div></div>', unsafe_allow_html=True)
-    for group, items in NAV:
-        st.markdown(f'<div class="navgroup">{group}</div>', unsafe_allow_html=True)
-        for it in items:
-            st.button(it, key=f"nav_{it}", use_container_width=True, on_click=set_page, args=(it,),
-                      type="primary" if st.session_state.page == it else "secondary")
-    st.markdown('<div class="navgroup">Sistema</div>', unsafe_allow_html=True)
-    st.button(SETTINGS_PAGE, key="nav_settings", use_container_width=True, on_click=set_page,
-              args=(SETTINGS_PAGE,), type="primary" if st.session_state.page == SETTINGS_PAGE else "secondary")
-    st.markdown("---")
-    with st.expander("🤖 Motore AI", expanded=False):
-        st.selectbox("Motore", ENGINES, key="engine")
-        st.select_slider("Ragionamento (Groq)", options=["low", "medium", "high"], key="effort")
-        st.caption("Auto = Groq con ripiego automatico su Gemini (e viceversa). "
-                   "🚀 Potente = Gemini Pro, OpenRouter, poi Groq (high) e Gemini.")
 
-page = st.session_state.page if st.session_state.page in PAGES else CHAT_PAGE
-inject_css(wide=(page != CHAT_PAGE))
-PAGES[page]()
+main()
