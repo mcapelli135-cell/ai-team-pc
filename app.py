@@ -14,6 +14,7 @@ import threading
 import contextlib
 import traceback
 from datetime import datetime, timedelta, date
+from html import escape as esc
 import requests
 import pandas as pd
 import streamlit as st
@@ -605,13 +606,24 @@ h1,h2,h3,h4{color:#ECEBE8!important;font-weight:600}
 .pg-sub{color:#A8A69E;margin-bottom:1.2rem}
 .brand{font-size:1.25rem;font-weight:700;color:#D97757;padding:.2rem .4rem 1rem}
 .nav-group{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:#8A887F;padding:.9rem .5rem .2rem}
-.hero{text-align:center;margin:3rem 0 1.5rem}
-.hero h1{font-size:2.2rem;font-weight:600}
-.hero p{color:#A8A69E}
+.hero{text-align:center;margin:2.2rem 0 1.6rem}
+.hero h1{font-size:2.4rem;font-weight:600;margin-bottom:.4rem}
+.hero p{color:#A8A69E;font-size:1.05rem}
 .card{background:#1F1F1D;border:1px solid #2E2E2B;border-radius:14px;padding:14px 18px;margin-bottom:10px}
 .login-title{font-size:2rem;font-weight:700;color:#D97757;text-align:center;margin:3rem 0 1rem}
+[data-testid="stChatMessage"]{background:transparent;border:none;padding:.8rem .2rem;gap:.8rem}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]){background:#1F1F1D;border:1px solid #2E2E2B;border-radius:16px;padding:.8rem 1rem}
+[data-testid="stChatMessage"] p{line-height:1.65;font-size:1.02rem}
+[data-testid="stChatMessage"] li{line-height:1.6}
+[data-testid="stChatInput"]{border:1px solid #3A3A36;border-radius:18px;background:#1F1F1D}
+[data-testid="stChatInput"]:focus-within{border-color:#D97757}
+[data-testid="stBottom"]>div,[data-testid="stBottomBlockContainer"]{background:#141413}
+.chip-row{display:flex;gap:.5rem;flex-wrap:wrap;margin:.2rem 0 .6rem}
+.chip{display:inline-block;background:#1F1F1D;border:1px solid #2E2E2B;border-radius:999px;padding:.12rem .7rem;font-size:.78rem;color:#A8A69E}
+.chip b{color:#D97757;font-weight:600}
+[class*="st-key-sug"] button{text-align:left;justify-content:flex-start;height:auto;white-space:normal;padding:.9rem 1rem;border-radius:14px;line-height:1.4}
 </style>"""
-    css += "<style>.block-container{max-width:%s}</style>" % ("1200px" if wide else "820px")
+    css += "<style>.block-container{max-width:%s}</style>" % ("1200px" if wide else "900px")
     st.markdown(css, unsafe_allow_html=True)
 def header(title, subtitle=""):
     st.markdown("<div class='pg-title'>%s</div><div class='pg-sub'>%s</div>" % (title, subtitle),
@@ -722,6 +734,14 @@ def _save_chat_model():
     st.session_state["chat_model_saved"] = st.session_state.get("chat_model_w", AUTO_LABEL)
 def _save_chat_failover():
     st.session_state["chat_failover_saved"] = bool(st.session_state.get("chat_failover_w", True))
+def _chat_as_markdown(msgs):
+    parts = ["# Conversazione - %s\n" % datetime.now().strftime("%d/%m/%Y %H:%M")]
+    for m in msgs:
+        who = "Tu" if m["role"] == "user" else "AI"
+        parts.append("## %s\n\n%s\n" % (who, m["content"]))
+        if m.get("engine"):
+            parts.append("_Modello: %s_\n" % m["engine"])
+    return "\n".join(parts)
 def page_chat():
     msgs = st.session_state.setdefault("messages", [])
     opts = chat_model_options()
@@ -729,16 +749,27 @@ def page_chat():
     saved = st.session_state.get("chat_model_saved", AUTO_LABEL)
     if saved not in labels:
         saved = AUTO_LABEL
-    mc1, mc2 = st.columns([3, 2])
-    mc1.selectbox("Modello", labels, index=labels.index(saved), key="chat_model_w",
+    tb1, tb2, tb3, tb4 = st.columns([5, 3, 1, 1])
+    tb1.selectbox("🧠 Modello", labels, index=labels.index(saved), key="chat_model_w",
                   on_change=_save_chat_model)
-    mc2.checkbox("Se non risponde, prova gli altri", value=st.session_state.get("chat_failover_saved", True),
+    tb2.markdown("<div style='height:1.9rem'></div>", unsafe_allow_html=True)
+    tb2.checkbox("Se non risponde, prova gli altri", value=st.session_state.get("chat_failover_saved", True),
                  key="chat_failover_w", on_change=_save_chat_failover)
+    tb3.markdown("<div style='height:1.7rem'></div>", unsafe_allow_html=True)
+    if tb3.button("🗑️", key="new_chat", help="Nuova chat", use_container_width=True, disabled=not msgs):
+        st.session_state["messages"] = []
+        st.rerun()
+    tb4.markdown("<div style='height:1.7rem'></div>", unsafe_allow_html=True)
+    tb4.download_button("⬇️", data=_chat_as_markdown(msgs).encode("utf-8"), file_name="chat.md",
+                        mime="text/markdown", key="chat_dl", help="Scarica la conversazione",
+                        use_container_width=True, disabled=not msgs)
     chosen_label = st.session_state.get("chat_model_w", saved)
     if chosen_label not in opts:
         chosen_label = AUTO_LABEL
     chosen = opts.get(chosen_label)
     failover = bool(st.session_state.get("chat_failover_w", True))
+    st.markdown("<div class='chip-row'><span class='chip'>🧠 <b>%s</b></span><span class='chip'>🔁 Failover %s</span></div>" % (
+        esc(chosen_label), "attivo" if failover else "disattivato"), unsafe_allow_html=True)
     if not msgs:
         st.markdown("<div class='hero'><h1>Come posso aiutarti oggi?</h1>"
                     "<p>Scrivi una domanda, chiedimi un promemoria o salva qualcosa in memoria.</p></div>",
@@ -752,11 +783,7 @@ def page_chat():
         with st.chat_message(m["role"]):
             st.markdown(m["content"])
             if m.get("engine"):
-                st.caption("⚙️ " + m["engine"])
-    if msgs:
-        if st.button("🗑️ Nuova chat", key="new_chat"):
-            st.session_state["messages"] = []
-            st.rerun()
+                st.markdown("<span class='chip'>⚙️ %s</span>" % esc(m["engine"]), unsafe_allow_html=True)
     typed = st.chat_input("Scrivi un messaggio…")
     prompt = typed or st.session_state.pop("pending_prompt", None)
     if not prompt:
@@ -804,9 +831,10 @@ def page_chat():
             with st.expander("💭 Ragionamento"):
                 st.markdown(reasoning)
         if engine:
-            st.caption("⚙️ " + engine)
+            st.markdown("<span class='chip'>⚙️ %s</span>" % esc(engine), unsafe_allow_html=True)
     msgs.append({"role": "assistant", "content": answer, "engine": engine})
     save_chat_async("assistant", answer)
+    st.rerun()
 def page_team():
     header(TEAM, "Reporter → Analyst → Reviewer lavorano in sequenza sul tuo compito.")
     task = st.text_area("Compito per il team", height=110, key="team_task",
