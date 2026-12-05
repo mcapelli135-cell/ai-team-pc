@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
 import os
 import time
-
 os.environ["TZ"] = "Europe/Rome"
 try:
     time.tzset()
 except Exception:
     pass
-
 import io
 import re
 import json
@@ -16,17 +14,14 @@ import threading
 import contextlib
 import traceback
 from datetime import datetime, timedelta, date
-
 import requests
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
-
 st.set_page_config(page_title="AI Team", page_icon="🤖", layout="wide", initial_sidebar_state="expanded")
-
 # ============================ COSTANTI ============================
 ENGINES = ["Auto", "Groq (gpt-oss-120b)", "Google Gemini", "🚀 Potente (modelli top)"]
-
+AUTO_LABEL = "🔄 Automatico (motore della barra laterale)"
 HOME = "🏠 Home"
 CHAT = "💬 Chat Assistente"
 TEAM = "👥 Team Multi-Agente"
@@ -42,25 +37,21 @@ REMINDERS = "⏰ Promemoria"
 MEMORY = "🧠 Memoria"
 HISTORY = "🗂️ Cronologia"
 SETTINGS = "⚙️ Impostazioni"
-
 NAV = {
     "Principale": [HOME, CHAT, TEAM],
     "Ricerca": [SEARCH, VIDEO, MARKETS],
     "Strumenti": [STUDIO, DIAGRAMS, FILES, RADAR],
     "Automazione": [BRIEFING, REMINDERS, MEMORY, HISTORY],
 }
-
 SUGGESTIONS = [
     "📰 Riassumi le ultime notizie sull'intelligenza artificiale",
     "⏰ Ricordami tra 10 minuti di fare una pausa",
     "🧠 Spiegami il machine learning con un esempio semplice",
     "✍️ Scrivi una email professionale per chiedere un preventivo",
 ]
-
 GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
 MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
         "settembre", "ottobre", "novembre", "dicembre"]
-
 REM_HINT = re.compile(
     r"\b(ricordami|ricorda|ricordarmi|promemoria|avvisami|svegliami)\b"
     r"|\btra\s+\d+\s*(minut|or[ae]|giorn)"
@@ -68,7 +59,6 @@ REM_HINT = re.compile(
     re.I,
 )
 MEM_RE = re.compile(r"^(?:ricorda che|ricordati che|memorizza|tieni a mente|salva in memoria)[:\s]+(.+)$", re.I | re.S)
-
 REPORTER_SYS = ("Sei il REPORTER di un team di analisti. Scrivi in italiano una bozza chiara e ben strutturata "
                 "(titoli, elenchi) basata sulle fonti fornite. Cita le fonti come [n]. Non inventare dati.")
 ANALYST_SYS = ("Sei l'ANALYST. Leggi la bozza e produci un'analisi critica in italiano: punti chiave, rischi, "
@@ -77,8 +67,6 @@ REVIEWER_SYS = ("Sei il REVIEWER. Unisci bozza e analisi in un documento finale 
                 "formattato in Markdown (titoli ##, elenchi). Correggi errori e incongruenze. Mantieni le citazioni [n].")
 DOSSIER_SYS = ("Sei un ricercatore. Con le fonti numerate fornite scrivi in italiano un documento ben strutturato in "
                "Markdown nel formato richiesto. Cita le fonti come [n]. Se le fonti non bastano, dillo.")
-
-
 # ============================ SECRETS / CHIAVI ============================
 def get_secret_val(name, default=""):
     try:
@@ -88,8 +76,6 @@ def get_secret_val(name, default=""):
     if v is None:
         v = os.environ.get(name, default)
     return v if v is not None else default
-
-
 def get_keys(name):
     v = get_secret_val(name, "")
     if isinstance(v, (list, tuple)):
@@ -99,14 +85,20 @@ def get_keys(name):
     else:
         items = re.split(r"[,\n;]+", str(v))
     return [x.strip().strip("\"'") for x in items if x and x.strip()]
-
-
+def _split_list(raw):
+    return [x.strip().strip("\"'") for x in re.split(r"[,\n;]+", str(raw or "")) if x.strip()]
+def _uniq(items):
+    out = []
+    for x in items:
+        if x and x not in out:
+            out.append(x)
+    return out
 # ============================ MOTORI AI ============================
-def call_groq(messages, effort="medium", temp=0.7, max_tokens=4096):
+def call_groq(messages, effort="medium", temp=0.7, max_tokens=4096, model=None):
     keys = get_keys("GROQ_API_KEYS") or get_keys("GROQ_API_KEY")
     if not keys:
         raise RuntimeError("nessuna chiave Groq")
-    model = str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b")
+    model = model or str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b")
     last = ""
     for k in keys:
         try:
@@ -118,13 +110,15 @@ def call_groq(messages, effort="medium", temp=0.7, max_tokens=4096):
                               headers={"Authorization": "Bearer " + k}, timeout=120)
             if r.status_code == 200:
                 msg = r.json()["choices"][0]["message"]
-                return (msg.get("content") or "").strip(), (msg.get("reasoning") or "").strip()
-            last = "Groq %s: %s" % (r.status_code, r.text[:160])
+                text = (msg.get("content") or "").strip()
+                if text:
+                    return text, (msg.get("reasoning") or "").strip()
+                last = "Groq %s: risposta vuota" % model
+            else:
+                last = "Groq %s %s: %s" % (model, r.status_code, r.text[:160])
         except Exception as e:
             last = "Groq: %s" % e
     raise RuntimeError(last)
-
-
 def call_gemini(messages, temp=0.7, max_tokens=4096, images=None, model=None):
     keys = get_keys("GEMINI_API_KEYS") or get_keys("GEMINI_API_KEY")
     if not keys:
@@ -167,14 +161,13 @@ def call_gemini(messages, temp=0.7, max_tokens=4096, images=None, model=None):
         except Exception as e:
             last = "Gemini: %s" % e
     raise RuntimeError(last)
-
-
-def call_openrouter(messages, temp=0.7, max_tokens=4096):
+def call_openrouter(messages, temp=0.7, max_tokens=4096, models=None):
     keys = get_keys("OPENROUTER_API_KEYS") or get_keys("OPENROUTER_API_KEY")
     if not keys:
         raise RuntimeError("nessuna chiave OpenRouter")
-    raw = str(get_secret_val("OPENROUTER_MODELS", "deepseek/deepseek-r1-0528:free, qwen/qwen3-235b-a22b:free"))
-    models = [m.strip() for m in re.split(r"[,\n]+", raw) if m.strip()]
+    if not models:
+        raw = str(get_secret_val("OPENROUTER_MODELS", "deepseek/deepseek-r1-0528:free, qwen/qwen3-235b-a22b:free"))
+        models = [m.strip() for m in re.split(r"[,\n]+", raw) if m.strip()]
     last = ""
     for k in keys:
         for mdl in models:
@@ -194,25 +187,38 @@ def call_openrouter(messages, temp=0.7, max_tokens=4096):
             except Exception as e:
                 last = "OpenRouter: %s" % e
     raise RuntimeError(last)
-
-
-def call_llm(messages, preferred_engine=None, reasoning_effort=None, temp=0.6, images=None, max_tokens=4096):
+def chat_model_options():
+    """Modelli scelibili nella chat: etichetta -> (servizio, modello). Automatico -> None."""
+    opts = {AUTO_LABEL: None}
+    if get_keys("GROQ_API_KEYS") or get_keys("GROQ_API_KEY"):
+        main = str(get_secret_val("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b")
+        extra = _split_list(get_secret_val("GROQ_MODELS", "openai/gpt-oss-20b, qwen/qwen3.8-27b"))
+        for m in _uniq([main] + extra):
+            opts["Groq · " + m] = ("groq", m)
+    if get_keys("GEMINI_API_KEYS") or get_keys("GEMINI_API_KEY"):
+        main = str(get_secret_val("GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash")
+        pro = str(get_secret_val("GEMINI_PRO_MODEL", "") or "")
+        extra = _split_list(get_secret_val("GEMINI_MODELS", "gemini-3.1-flash-lite"))
+        for m in _uniq([main, pro] + extra):
+            opts["Gemini · " + m] = ("gemini", m)
+    if get_keys("OPENROUTER_API_KEYS") or get_keys("OPENROUTER_API_KEY"):
+        raw = get_secret_val("OPENROUTER_MODELS", "deepseek/deepseek-r1-0528:free, qwen/qwen3-235b-a22b:free")
+        for m in _uniq(_split_list(raw)):
+            opts["OpenRouter · " + m] = ("openrouter", m)
+    return opts
+def call_llm(messages, preferred_engine=None, reasoning_effort=None, temp=0.6, images=None, max_tokens=4096,
+             model_choice=None, failover=True):
     eng = preferred_engine or st.session_state.get("engine", "Auto")
     eff = reasoning_effort or st.session_state.get("effort", "medium")
     pro = str(get_secret_val("GEMINI_PRO_MODEL", "gemini-2.5-pro") or "gemini-2.5-pro")
-
     def g():
         return call_gemini(messages, temp, max_tokens, images)
-
     def gp():
         return call_gemini(messages, temp, max_tokens, images, model=pro)
-
     def q(e=None):
         return call_groq(messages, e or eff, temp, max_tokens)
-
     def o():
         return call_openrouter(messages, temp, max_tokens)
-
     if images:
         steps = [("Gemini", g), ("Gemini Pro", gp)]
     elif eng.startswith("Google"):
@@ -221,6 +227,15 @@ def call_llm(messages, preferred_engine=None, reasoning_effort=None, temp=0.6, i
         steps = [("Gemini Pro", gp), ("OpenRouter", o), ("Groq (high)", lambda: q("high")), ("Gemini", g)]
     else:
         steps = [("Groq gpt-oss-120b", q), ("Gemini", g)]
+    if model_choice and not images:
+        kind, mdl = model_choice
+        if kind == "groq":
+            first = ("Groq · " + mdl, lambda: call_groq(messages, eff, temp, max_tokens, model=mdl))
+        elif kind == "gemini":
+            first = ("Gemini · " + mdl, lambda: call_gemini(messages, temp, max_tokens, None, model=mdl))
+        else:
+            first = ("OpenRouter · " + mdl, lambda: call_openrouter(messages, temp, max_tokens, models=[mdl]))
+        steps = ([first] + steps) if failover else [first]
     errors = []
     for label, fn in steps:
         try:
@@ -231,8 +246,6 @@ def call_llm(messages, preferred_engine=None, reasoning_effort=None, temp=0.6, i
         except Exception as e:
             errors.append("%s: %s" % (label, e))
     raise RuntimeError(" | ".join(errors))
-
-
 def ask(prompt, system="", history=None, temp=0.5, images=None, effort=None, engine=None, max_tokens=4096):
     msgs = []
     if system:
@@ -243,36 +256,26 @@ def ask(prompt, system="", history=None, temp=0.5, images=None, effort=None, eng
     content, reasoning, label = call_llm(msgs, engine, effort, temp, images, max_tokens)
     st.session_state["last_engine"] = label
     return content
-
-
 def run_ai(prompt, **kw):
     try:
         return ask(prompt, **kw)
     except Exception as e:
         st.error("⚠️ Nessun motore AI ha risposto: %s" % e)
         return None
-
-
 # ============================ UTILITA' ============================
 def clip(t, n=6000):
     t = str(t or "")
     return t if len(t) <= n else t[:n] + " …"
-
-
 def strip_fences(t):
     t = str(t or "").strip()
     t = re.sub(r"^```[a-zA-Z0-9_+-]*\s*", "", t)
     t = re.sub(r"\s*```$", "", t)
     return t.strip()
-
-
 def plain(t):
     t = str(t or "")
     t = t.replace("**", "").replace("__", "").replace("`", "")
     t = re.sub(r"^#{1,6}\s*", "", t, flags=re.M)
     return t.strip()
-
-
 def cached(key, fn, ttl=30):
     c = st.session_state.setdefault("_cache", {})
     now = time.time()
@@ -281,20 +284,14 @@ def cached(key, fn, ttl=30):
     val = fn()
     c[key] = (now, val)
     return val
-
-
 def invalidate(*keys):
     c = st.session_state.setdefault("_cache", {})
     if not keys:
         c.clear()
     for k in keys:
         c.pop(k, None)
-
-
 def set_page(p):
     st.session_state["page"] = p
-
-
 # ============================ BACKEND (Apps Script) ============================
 def api_call(action, payload=None, timeout=45):
     url = str(get_secret_val("REMINDER_URL", "")).strip()
@@ -311,24 +308,18 @@ def api_call(action, payload=None, timeout=45):
     if isinstance(data, dict) and data.get("ok") is False:
         raise RuntimeError(data.get("error") or "Errore del backend")
     return data
-
-
 def save_chat_async(role, content, source="app"):
     url = str(get_secret_val("REMINDER_URL", "")).strip()
     token = str(get_secret_val("REMINDER_TOKEN", "")).strip()
     if not url or not content:
         return
-
     def _w():
         try:
             requests.post(url, json={"token": token, "action": "save_chat", "role": role,
                                      "content": str(content)[:3000], "source": source}, timeout=30)
         except Exception:
             pass
-
     threading.Thread(target=_w, daemon=True).start()
-
-
 def norm_rem(x):
     def g(*ks):
         for k in ks:
@@ -338,8 +329,6 @@ def norm_rem(x):
     return {"id": g("id", "ID"), "due": g("due", "Scadenza", "scadenza"),
             "message": g("message", "Messaggio", "messaggio"),
             "status": g("status", "Stato", "stato").lower(), "repeat": g("repeat", "Ricorrenza", "ricorrenza")}
-
-
 def describe_rec(rec):
     m = re.match(r"^(daily|weekly|monthly)(?::(\d{1,2}))?@(\d{1,2}):(\d{2})$", rec or "")
     if not m:
@@ -353,23 +342,17 @@ def describe_rec(rec):
         except Exception:
             return "ogni settimana alle " + t
     return "ogni mese il giorno %s alle %s" % (m.group(2), t)
-
-
 def get_reminders(force=False):
     if force:
         invalidate("rem")
-
     def f():
         d = api_call("list")
         items = d.get("reminders") or d.get("items") or d.get("data") or []
         return [norm_rem(i) for i in items]
     return cached("rem", f, 20)
-
-
 def get_memories(force=False):
     if force:
         invalidate("mem")
-
     def f():
         d = api_call("get_memories")
         items = d.get("memories") or d.get("items") or d.get("data") or []
@@ -380,13 +363,9 @@ def get_memories(force=False):
                         "date": str(i.get("date") or i.get("Data_Registrazione") or "")})
         return out
     return cached("mem", f, 20)
-
-
 def create_reminder(message, due, repeat="none"):
     api_call("create", {"message": message, "due": due.strftime("%Y-%m-%d %H:%M:%S"), "repeat": repeat})
     invalidate("rem")
-
-
 def extract_and_schedule_reminder(text, force=False):
     """Restituisce un testo di conferma se è un promemoria, altrimenti None."""
     if not force and not REM_HINT.search(text):
@@ -418,18 +397,12 @@ def extract_and_schedule_reminder(text, force=False):
         return "⚠️ Non sono riuscito a creare il promemoria: %s" % e
     extra = {"daily": " (ogni giorno)", "weekly": " (ogni settimana)", "monthly": " (ogni mese)"}.get(rep, "")
     return "✅ Promemoria impostato per il **%s**%s: %s" % (due.strftime("%d/%m/%Y %H:%M"), extra, msg)
-
-
 # ============================ EXPORT ============================
 def _latin(s):
     s = str(s).replace("•", "-").replace("–", "-").replace("—", "-").replace("’", "'").replace("“", '"').replace("”", '"')
     return s.encode("latin-1", "replace").decode("latin-1")
-
-
 def _wrap_long(s, n=70):
     return re.sub(r"(\S{%d})(?=\S)" % n, r"\1 ", s)
-
-
 def create_pdf(title, text):
     from fpdf import FPDF
     pdf = FPDF()
@@ -451,8 +424,6 @@ def create_pdf(title, text):
             continue
         pdf.multi_cell(0, 5.8, l, new_x="LMARGIN", new_y="NEXT")
     return bytes(pdf.output())
-
-
 def create_docx(title, text):
     import docx
     clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(text))
@@ -475,8 +446,6 @@ def create_docx(title, text):
     b = io.BytesIO()
     d.save(b)
     return b.getvalue()
-
-
 def export_buttons(title, text, key):
     c1, c2, c3 = st.columns(3)
     c1.download_button("⬇️ Markdown", data=str(text).encode("utf-8"), file_name="%s.md" % key,
@@ -492,8 +461,6 @@ def export_buttons(title, text, key):
                            key="dl_docx_" + key, use_container_width=True)
     except Exception as e:
         c3.caption("Word non disponibile: %s" % e)
-
-
 # ============================ WEB / NEWS ============================
 def fetch_news_rss(q, n=5):
     try:
@@ -509,8 +476,6 @@ def fetch_news_rss(q, n=5):
         return out
     except Exception:
         return []
-
-
 def web_search(q, n=6):
     try:
         try:
@@ -522,8 +487,6 @@ def web_search(q, n=6):
         return [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")} for r in res]
     except Exception:
         return []
-
-
 def fetch_article(url, max_chars=3500):
     try:
         from bs4 import BeautifulSoup
@@ -535,8 +498,6 @@ def fetch_article(url, max_chars=3500):
         return text[:max_chars]
     except Exception:
         return ""
-
-
 def gather_sources(query, n_web=5, n_news=5, deep=2):
     items = []
     if n_web:
@@ -552,13 +513,9 @@ def gather_sources(query, n_web=5, n_news=5, deep=2):
         body = it.get("text") or it.get("snippet", "")
         lines.append("[%d] %s (%s)\n%s" % (i, it["title"], it["url"], clip(body, 1500)))
     return "\n\n".join(lines), items
-
-
 def render_sources(items):
     for i, it in enumerate(items, 1):
         st.markdown("**[%d]** [%s](%s) · _%s_" % (i, it["title"] or it["url"], it["url"], it.get("kind", "")))
-
-
 # ============================ MERMAID / PYTHON ============================
 def render_mermaid(code, height=520):
     safe = json.dumps(code).replace("</", "<\\/")
@@ -573,8 +530,6 @@ def render_mermaid(code, height=520):
         "</script>" % (height - 40, safe)
     )
     components.html(html, height=height, scrolling=True)
-
-
 def execute_python_code(code, df=None):
     import matplotlib
     matplotlib.use("Agg")
@@ -600,8 +555,6 @@ def execute_python_code(code, df=None):
         err = traceback.format_exc(limit=3)
     figs = [plt.figure(n) for n in plt.get_fignums()]
     return buf.getvalue(), figs, ns.get("fig"), err
-
-
 def read_table(f):
     name = f.name.lower()
     data = f.getvalue()
@@ -611,8 +564,6 @@ def read_table(f):
         except Exception:
             return pd.read_csv(io.BytesIO(data), encoding="latin-1", sep=None, engine="python")
     return pd.read_excel(io.BytesIO(data))
-
-
 def extract_text(f):
     name = f.name.lower()
     data = f.getvalue()
@@ -628,8 +579,6 @@ def extract_text(f):
         df = read_table(f)
         return "Colonne: %s\nRighe: %d\n\n%s" % (list(df.columns), len(df), df.head(200).to_csv(index=False))
     return data.decode("utf-8", errors="ignore")
-
-
 # ============================ STILE / LAYOUT ============================
 def inject_css(wide=True):
     css = """<style>
@@ -664,13 +613,9 @@ h1,h2,h3,h4{color:#ECEBE8!important;font-weight:600}
 </style>"""
     css += "<style>.block-container{max-width:%s}</style>" % ("1200px" if wide else "820px")
     st.markdown(css, unsafe_allow_html=True)
-
-
 def header(title, subtitle=""):
     st.markdown("<div class='pg-title'>%s</div><div class='pg-sub'>%s</div>" % (title, subtitle),
                 unsafe_allow_html=True)
-
-
 def check_password():
     pw = str(get_secret_val("APP_PASSWORD", "")).strip()
     if not pw or st.session_state.get("authed"):
@@ -686,8 +631,6 @@ def check_password():
         else:
             st.error("Password errata")
     return False
-
-
 def sidebar():
     with st.sidebar:
         st.markdown("<div class='brand'>🤖 AI Team</div>", unsafe_allow_html=True)
@@ -704,8 +647,6 @@ def sidebar():
             st.selectbox("Motore", ENGINES, key="engine")
             st.select_slider("Ragionamento", options=["low", "medium", "high"], value="medium", key="effort")
             st.caption("Ultimo usato: %s" % st.session_state.get("last_engine", "-"))
-
-
 # ============================ PAGINE ============================
 def page_home():
     now = datetime.now()
@@ -718,7 +659,6 @@ def page_home():
                                         ("🔎 Cerca sul web", SEARCH), ("🌅 Briefing", BRIEFING)]):
         col.button(label, key="home_" + target, on_click=set_page, args=(target,), use_container_width=True)
     st.write("")
-
     rems, mems = None, None
     try:
         rems = get_reminders()
@@ -733,7 +673,6 @@ def page_home():
     m1.metric("Promemoria in attesa", len(pend) if rems is not None else "-")
     m2.metric("Cose in memoria", len(mems) if mems is not None else "-")
     m3.metric("Motore AI", st.session_state.get("engine", "Auto").split(" (")[0])
-
     left, right = st.columns(2)
     with left:
         st.markdown("#### ⏰ Prossimi promemoria")
@@ -749,7 +688,6 @@ def page_home():
     with right:
         st.markdown("#### 📈 Mercati")
         quotes = {"FTSE MIB": "FTSEMIB.MI", "S&P 500": "^GSPC", "Bitcoin": "BTC-USD", "EUR/USD": "EURUSD=X"}
-
         def load_quotes():
             import yfinance as yf
             out = {}
@@ -773,7 +711,6 @@ def page_home():
             cols = st.columns(2)
             for i, (name, (last, chg)) in enumerate(q.items()):
                 cols[i % 2].metric(name, "{:,.2f}".format(last), "%+.2f%%" % chg)
-
     st.markdown("#### 📰 Notizie di oggi")
     topic = st.text_input("Argomento", value="intelligenza artificiale", key="home_topic", label_visibility="collapsed")
     news = cached("news_" + topic, lambda: fetch_news_rss(topic, 5), 600)
@@ -781,10 +718,27 @@ def page_home():
         st.caption("Nessuna notizia trovata.")
     for n in news:
         st.markdown("- [%s](%s)" % (n["title"], n["link"]))
-
-
+def _save_chat_model():
+    st.session_state["chat_model_saved"] = st.session_state.get("chat_model_w", AUTO_LABEL)
+def _save_chat_failover():
+    st.session_state["chat_failover_saved"] = bool(st.session_state.get("chat_failover_w", True))
 def page_chat():
     msgs = st.session_state.setdefault("messages", [])
+    opts = chat_model_options()
+    labels = list(opts.keys())
+    saved = st.session_state.get("chat_model_saved", AUTO_LABEL)
+    if saved not in labels:
+        saved = AUTO_LABEL
+    mc1, mc2 = st.columns([3, 2])
+    mc1.selectbox("Modello", labels, index=labels.index(saved), key="chat_model_w",
+                  on_change=_save_chat_model)
+    mc2.checkbox("Se non risponde, prova gli altri", value=st.session_state.get("chat_failover_saved", True),
+                 key="chat_failover_w", on_change=_save_chat_failover)
+    chosen_label = st.session_state.get("chat_model_w", saved)
+    if chosen_label not in opts:
+        chosen_label = AUTO_LABEL
+    chosen = opts.get(chosen_label)
+    failover = bool(st.session_state.get("chat_failover_w", True))
     if not msgs:
         st.markdown("<div class='hero'><h1>Come posso aiutarti oggi?</h1>"
                     "<p>Scrivi una domanda, chiedimi un promemoria o salva qualcosa in memoria.</p></div>",
@@ -803,7 +757,6 @@ def page_chat():
         if st.button("🗑️ Nuova chat", key="new_chat"):
             st.session_state["messages"] = []
             st.rerun()
-
     typed = st.chat_input("Scrivi un messaggio…")
     prompt = typed or st.session_state.pop("pending_prompt", None)
     if not prompt:
@@ -840,7 +793,8 @@ def page_chat():
             try:
                 with st.spinner("Sto pensando…"):
                     content, reasoning, engine = call_llm(
-                        [{"role": "system", "content": system}] + hist + [{"role": "user", "content": prompt}])
+                        [{"role": "system", "content": system}] + hist + [{"role": "user", "content": prompt}],
+                        model_choice=chosen, failover=failover)
                 st.session_state["last_engine"] = engine
                 answer = content
             except Exception as e:
@@ -853,8 +807,6 @@ def page_chat():
             st.caption("⚙️ " + engine)
     msgs.append({"role": "assistant", "content": answer, "engine": engine})
     save_chat_async("assistant", answer)
-
-
 def page_team():
     header(TEAM, "Reporter → Analyst → Reviewer lavorano in sequenza sul tuo compito.")
     task = st.text_area("Compito per il team", height=110, key="team_task",
@@ -900,8 +852,6 @@ def page_team():
                 render_sources(t["items"])
             else:
                 st.caption("Nessuna fonte usata.")
-
-
 def page_search():
     header(SEARCH, "Cerca sul web e nelle notizie, poi genera un dossier con le fonti.")
     q = st.text_input("Argomento da cercare", key="srch_q", placeholder="Es. mercato auto elettriche Italia")
@@ -927,8 +877,6 @@ def page_search():
         export_buttons("Dossier: " + res[0][:60], res[1], "dossier")
         with st.expander("🔗 Fonti"):
             render_sources(res[2])
-
-
 def get_transcript(video_id):
     from youtube_transcript_api import YouTubeTranscriptApi
     langs = ["it", "en"]
@@ -945,8 +893,6 @@ def get_transcript(video_id):
         return " ".join(d["text"] for d in data)
     except Exception as e2:
         raise RuntimeError(str(err or e2))
-
-
 def page_video():
     header(VIDEO, "Riassunti, punti chiave e quiz da un video YouTube.")
     url = st.text_input("Link del video YouTube", key="yt_url")
@@ -979,8 +925,6 @@ def page_video():
     if st.session_state.get("video_out"):
         st.markdown(st.session_state["video_out"])
         export_buttons("Video Intelligence", st.session_state["video_out"], "video")
-
-
 def page_markets():
     header(MARKETS, "Grafici da Yahoo Finance.")
     c1, c2, c3 = st.columns([2, 1, 1])
@@ -1030,8 +974,6 @@ def page_markets():
                      system="Sei un analista di mercato. Rispondi in italiano, breve e prudente.", temp=0.4)
         if out:
             st.markdown(out)
-
-
 def page_studio():
     header(STUDIO, "Carica un file di dati, chiedi un'analisi o scrivi codice Python.")
     f = st.file_uploader("Carica CSV o Excel", type=["csv", "xlsx", "xls"], key="ds_file")
@@ -1071,8 +1013,6 @@ def page_studio():
         if err:
             st.error("Errore nel codice:")
             st.code(err)
-
-
 def page_diagrams():
     header(DIAGRAMS, "Descrivi un processo e ottieni un diagramma Mermaid modificabile.")
     kind = st.selectbox("Tipo", ["Flowchart", "Sequence diagram", "Mind map", "Gantt", "Class diagram",
@@ -1090,8 +1030,6 @@ def page_diagrams():
     code = st.session_state.get("mm_area", "")
     if code.strip():
         render_mermaid(code)
-
-
 def page_files():
     header(FILES, "Carica documenti o immagini: riassunti, analisi, domande e report.")
     files = st.file_uploader("File (PDF, Word, Excel, CSV, TXT, immagini)", accept_multiple_files=True,
@@ -1123,8 +1061,6 @@ def page_files():
     if res:
         st.markdown(res[1])
         export_buttons("Report: " + res[0], res[1], "report")
-
-
 def page_radar():
     header(RADAR, "Analisi competitiva con SWOT e grafico radar.")
     c1, c2 = st.columns(2)
@@ -1178,8 +1114,6 @@ def page_radar():
         export_buttons("Competitor Radar: " + res[0], res[1], "radar")
         with st.expander("🔗 Fonti"):
             render_sources(res[3])
-
-
 def page_briefing():
     header(BRIEFING, "Le notizie che ti interessano, riassunte dall'AI.")
     topics = st.text_input("Argomenti (separati da virgola)", value="intelligenza artificiale, economia italiana, tecnologia",
@@ -1212,8 +1146,6 @@ def page_briefing():
             except Exception as e:
                 st.error("Invio non riuscito: %s" % e)
     st.caption("Il briefing automatico delle 8:00 arriva già da solo su Telegram dallo script.")
-
-
 def page_reminders():
     header(REMINDERS, "Arrivano su Telegram anche con il PC spento.")
     st.markdown("#### ➕ Nuovo promemoria")
@@ -1274,8 +1206,6 @@ def page_reminders():
             for r in reversed(past):
                 icon = "✅" if r["status"] == "inviato" else "⚠️"
                 st.markdown("%s %s · %s" % (icon, r["due"][:16], r["message"]))
-
-
 def page_memory():
     header(MEMORY, "Le cose che l'AI ricorda di te (usate in chat e su Telegram).")
     new = st.text_input("Aggiungi un ricordo", key="mem_new", placeholder="Es. Preferisco risposte brevi")
@@ -1305,8 +1235,6 @@ def page_memory():
                 st.rerun()
             except Exception as e:
                 st.error(str(e))
-
-
 def page_history():
     header(HISTORY, "Tutte le conversazioni (app e Telegram) salvate nel tuo Google Sheet.")
     c1, c2, c3 = st.columns([3, 1, 1])
@@ -1341,11 +1269,8 @@ def page_history():
                 st.rerun()
             except Exception as e:
                 st.error(str(e))
-
-
 def page_settings():
     header(SETTINGS, "Stato dei collegamenti.")
-
     def flag(ok):
         return "✅" if ok else "❌"
     st.markdown("- %s Chiavi Groq: %d" % (flag(get_keys("GROQ_API_KEYS") or get_keys("GROQ_API_KEY")),
@@ -1380,16 +1305,12 @@ def page_settings():
     if get_secret_val("APP_PASSWORD", "") and st.button("🚪 Esci", key="st_logout"):
         st.session_state["authed"] = False
         st.rerun()
-
-
 PAGES = {
     HOME: page_home, CHAT: page_chat, TEAM: page_team, SEARCH: page_search, VIDEO: page_video,
     MARKETS: page_markets, STUDIO: page_studio, DIAGRAMS: page_diagrams, FILES: page_files,
     RADAR: page_radar, BRIEFING: page_briefing, REMINDERS: page_reminders, MEMORY: page_memory,
     HISTORY: page_history, SETTINGS: page_settings,
 }
-
-
 def main():
     st.session_state.setdefault("page", HOME)
     inject_css(wide=st.session_state["page"] != CHAT)
@@ -1397,6 +1318,4 @@ def main():
         st.stop()
     sidebar()
     PAGES.get(st.session_state["page"], page_home)()
-
-
 main()
