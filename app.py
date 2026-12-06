@@ -75,6 +75,9 @@ REVIEWER_SYS = ("Sei il REVIEWER. Unisci bozza e analisi in un documento finale 
                 "formattato in Markdown (titoli ##, elenchi). Correggi errori e incongruenze. Mantieni le citazioni [n].")
 DOSSIER_SYS = ("Sei un ricercatore. Con le fonti numerate fornite scrivi in italiano un documento ben strutturato in "
                "Markdown nel formato richiesto. Cita le fonti come [n]. Se le fonti non bastano, dillo.")
+TITLE_SYS = ("Scrivi un titolo di massimo 5 parole, in italiano, per questa conversazione. "
+             "Rispondi SOLO con il titolo, senza virgolette, senza punto finale, senza spiegazioni.")
+TITLE_TAG = "TITLE§§"
 # ============================ SECRETS / CHIAVI ============================
 def get_secret_val(name, default=""):
     try:
@@ -426,11 +429,37 @@ def _clean_title(t, n=34):
     if not t:
         return "Nuova chat"
     return t if len(t) <= n else t[:n].rstrip() + "…"
+def _title_key(text):
+    t = str(text or "").replace("\u200b", "")
+    return re.sub(r"\s+", " ", t).strip()[:80]
+def _chat_key(msgs):
+    for m in msgs:
+        if m.get("role") == "user":
+            return _title_key(m.get("content"))
+    return ""
 def _chat_title(msgs):
+    key = _chat_key(msgs)
+    ai = (st.session_state.get("chat_titles") or {}).get(key)
+    if ai:
+        return ai
     for m in msgs:
         if m.get("role") == "user":
             return _clean_title(m.get("content"))
     return "Nuova chat"
+def _make_title(question, answer):
+    keep = st.session_state.get("last_engine")
+    raw = ""
+    try:
+        raw = ask("Domanda: %s\n\nRisposta: %s" % (clip(question, 500), clip(answer, 500)),
+                  system=TITLE_SYS, temp=0.3, effort="low", engine="Auto", max_tokens=200)
+    except Exception:
+        raw = ""
+    if keep is not None:
+        st.session_state["last_engine"] = keep
+    t = str(raw or "").strip()
+    t = t.splitlines()[0] if t else ""
+    t = t.strip(" \"'«»“”.*#")
+    return _clean_title(t, 40) if t else ""
 def _group_chats(rows):
     groups, cur, last = [], None, None
     for dt, role, content in rows:
@@ -450,6 +479,7 @@ def _group_chats(rows):
         if not first_user:
             continue
         g["title"] = _clean_title(first_user)
+        g["key"] = _title_key(first_user)
         out.append(g)
     out.sort(key=lambda g: g["start"], reverse=True)
     return out[:60]
@@ -461,16 +491,33 @@ def load_chat_groups():
             return []
         items = d.get("chats") or d.get("items") or d.get("data") or []
         rows = []
+        title_rows = []
         for i in items:
+            content = str(i.get("content") or "")
+            dt = _parse_dt(i.get("date"))
+            if content.startswith(TITLE_TAG):
+                try:
+                    key, ttl = content[len(TITLE_TAG):].rsplit("§§", 1)
+                    if key and ttl.strip():
+                        title_rows.append((dt or datetime.min, key.strip(), ttl.strip()))
+                except Exception:
+                    pass
+                continue
             if str(i.get("source", "app")).lower() != "app":
                 continue
-            dt = _parse_dt(i.get("date"))
-            content = str(i.get("content") or "")
             role = "user" if str(i.get("role")) == "user" else "assistant"
             if dt and content:
                 rows.append((dt, role, content))
         rows.sort(key=lambda x: x[0])
-        return _group_chats(rows)
+        title_rows.sort(key=lambda x: x[0])
+        titles = {}
+        for _dt, key, ttl in title_rows:
+            titles[key] = ttl
+        groups = _group_chats(rows)
+        for g in groups:
+            if g.get("key") in titles:
+                g["title"] = _clean_title(titles[g["key"]], 40)
+        return groups
     try:
         return cached("chats", f, 45)
     except Exception:
@@ -804,15 +851,19 @@ def sidebar():
         ql = q.strip().lower()
         cur_msgs = st.session_state.get("messages") or []
         cur_title = _chat_title(cur_msgs)
+        cur_key = _chat_key(cur_msgs)
+        ai_titles = st.session_state.get("chat_titles") or {}
         rows = []
-        if cur_msgs and (not ql or any(ql in str(m.get("content", "")).lower() for m in cur_msgs)):
+        if cur_msgs and (not ql or any(ql in str(m.get("content", "")).lower() for m in cur_msgs)
+                         or ql in cur_title.lower()):
             rows.append(("In corso", cur_title, None, True))
         for g in load_chat_groups():
-            if cur_msgs and g["title"].lower() == cur_title.lower():
+            if cur_msgs and cur_key and g.get("key") == cur_key:
                 continue
-            if ql and not any(ql in m["content"].lower() for m in g["msgs"]):
+            gtitle = ai_titles.get(g.get("key")) or g["title"]
+            if ql and not (ql in gtitle.lower() or any(ql in m["content"].lower() for m in g["msgs"])):
                 continue
-            rows.append((_bucket(g["start"]), g["title"], g["msgs"], False))
+            rows.append((_bucket(g["start"]), gtitle, g["msgs"], False))
         limit = 40 if st.session_state.get("rec_all") else 10
         last_b = None
         for i, (b, title, gm, is_cur) in enumerate(rows[:limit]):
@@ -1143,6 +1194,16 @@ def _generate_answer(pend, msgs, chosen, failover):
                  "reasoning": reasoning, "sources": sources})
     if not str(answer).startswith("⚠️"):
         save_chat_async("assistant", answer)
+    # titolo automatico: solo alla prima risposta di una chat nuova
+    if engine and not str(answer).startswith("⚠️") and len(msgs) == 2 and msgs[0].get("role") == "user":
+        key = _chat_key(msgs)
+        titles = st.session_state.setdefault("chat_titles", {})
+        if key and key not in titles:
+            with st.spinner("Creo il titolo della chat…"):
+                ttl = _make_title(msgs[0]["content"], answer)
+            if ttl:
+                titles[key] = ttl
+                save_chat_async("assistant", TITLE_TAG + key + "§§" + ttl, source="titolo")
     invalidate("chats")
     st.rerun()
 def page_chat():
@@ -1622,6 +1683,7 @@ def page_history():
         st.error("Non riesco a leggere la cronologia: %s. Hai fatto la nuova versione dello script?" % e)
         return
     items = d.get("chats") or d.get("items") or d.get("data") or []
+    items = [i for i in items if not str(i.get("content", "")).startswith(TITLE_TAG)]
     if src != "Tutte":
         items = [i for i in items if i.get("source") == src]
     st.caption("%d messaggi" % len(items))
@@ -1641,6 +1703,7 @@ def page_history():
             try:
                 api_call("clear_chats")
                 invalidate("chats")
+                st.session_state["chat_titles"] = {}
                 st.success("Cronologia cancellata.")
                 st.rerun()
             except Exception as e:
