@@ -105,7 +105,48 @@ def _uniq(items):
             out.append(x)
     return out
 # ============================ MOTORI AI ============================
-def call_groq(messages, effort="medium", temp=0.7, max_tokens=4096, model=None):
+def _sse_lines(r):
+    """Restituisce i contenuti delle righe 'data: ...' di una risposta in streaming."""
+    for raw in r.iter_lines(chunk_size=None):
+        if not raw:
+            continue
+        try:
+            line = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        except Exception:
+            continue
+        if line.startswith("data:"):
+            yield line[5:].strip()
+def _stream_openai(url, payload, headers, timeout, cb):
+    """Streaming per le API compatibili OpenAI (Groq, OpenRouter). Ritorna (testo, ragionamento)."""
+    body = dict(payload)
+    body["stream"] = True
+    text, reasoning = "", ""
+    with requests.post(url, json=body, headers=headers, timeout=timeout, stream=True) as r:
+        if r.status_code != 200:
+            raise RuntimeError("%s: %s" % (r.status_code, r.text[:160]))
+        for data in _sse_lines(r):
+            if data == "[DONE]":
+                break
+            try:
+                j = json.loads(data)
+            except Exception:
+                continue
+            if isinstance(j, dict) and j.get("error"):
+                raise RuntimeError(str(j["error"])[:160])
+            choices = (j.get("choices") or [{}]) if isinstance(j, dict) else [{}]
+            delta = (choices[0] or {}).get("delta") or {}
+            rs = delta.get("reasoning") or delta.get("reasoning_content") or ""
+            if rs:
+                reasoning += rs
+            piece = delta.get("content") or ""
+            if piece:
+                text += piece
+                try:
+                    cb(text)
+                except Exception:
+                    pass
+    return text.strip(), reasoning.strip()
+def call_groq(messages, effort="medium", temp=0.7, max_tokens=4096, model=None, stream_cb=None):
     keys = get_keys("GROQ_API_KEYS") or get_keys("GROQ_API_KEY")
     if not keys:
         raise RuntimeError("nessuna chiave Groq")
@@ -117,6 +158,13 @@ def call_groq(messages, effort="medium", temp=0.7, max_tokens=4096, model=None):
                        "max_completion_tokens": max_tokens}
             if "gpt-oss" in model:
                 payload["reasoning_effort"] = effort
+            if stream_cb:
+                text, rs = _stream_openai("https://api.groq.com/openai/v1/chat/completions", payload,
+                                          {"Authorization": "Bearer " + k}, 120, stream_cb)
+                if text:
+                    return text, rs
+                last = "Groq %s: risposta vuota" % model
+                continue
             r = requests.post("https://api.groq.com/openai/v1/chat/completions", json=payload,
                               headers={"Authorization": "Bearer " + k}, timeout=120)
             if r.status_code == 200:
@@ -128,9 +176,9 @@ def call_groq(messages, effort="medium", temp=0.7, max_tokens=4096, model=None):
             else:
                 last = "Groq %s %s: %s" % (model, r.status_code, r.text[:160])
         except Exception as e:
-            last = "Groq: %s" % e
+            last = "Groq %s: %s" % (model, e)
     raise RuntimeError(last)
-def call_gemini(messages, temp=0.7, max_tokens=4096, images=None, model=None):
+def call_gemini(messages, temp=0.7, max_tokens=4096, images=None, model=None, stream_cb=None):
     keys = get_keys("GEMINI_API_KEYS") or get_keys("GEMINI_API_KEY")
     if not keys:
         raise RuntimeError("nessuna chiave Gemini")
@@ -156,9 +204,39 @@ def call_gemini(messages, temp=0.7, max_tokens=4096, images=None, model=None):
     if system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
     last = ""
-    url = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model
+    base = "https://generativelanguage.googleapis.com/v1beta/models/%s" % model
+    url = base + ":generateContent"
+    surl = base + ":streamGenerateContent?alt=sse"
     for k in keys:
         try:
+            if stream_cb:
+                text = ""
+                with requests.post(surl, json=payload, headers={"x-goog-api-key": k}, timeout=180,
+                                   stream=True) as r:
+                    if r.status_code != 200:
+                        last = "Gemini %s: %s" % (r.status_code, r.text[:160])
+                        continue
+                    for data in _sse_lines(r):
+                        try:
+                            j = json.loads(data)
+                        except Exception:
+                            continue
+                        if isinstance(j, dict) and j.get("error"):
+                            raise RuntimeError(str(j["error"])[:160])
+                        cand = ((j.get("candidates") or [{}])[0]) if isinstance(j, dict) else {}
+                        parts = (cand.get("content") or {}).get("parts") or []
+                        piece = "".join(p.get("text", "") for p in parts)
+                        if piece:
+                            text += piece
+                            try:
+                                stream_cb(text)
+                            except Exception:
+                                pass
+                text = text.strip()
+                if text:
+                    return text, ""
+                last = "Gemini: risposta vuota"
+                continue
             r = requests.post(url, json=payload, headers={"x-goog-api-key": k}, timeout=180)
             if r.status_code == 200:
                 j = r.json()
@@ -172,7 +250,7 @@ def call_gemini(messages, temp=0.7, max_tokens=4096, images=None, model=None):
         except Exception as e:
             last = "Gemini: %s" % e
     raise RuntimeError(last)
-def call_openrouter(messages, temp=0.7, max_tokens=4096, models=None):
+def call_openrouter(messages, temp=0.7, max_tokens=4096, models=None, stream_cb=None):
     keys = get_keys("OPENROUTER_API_KEYS") or get_keys("OPENROUTER_API_KEY")
     if not keys:
         raise RuntimeError("nessuna chiave OpenRouter")
@@ -183,10 +261,16 @@ def call_openrouter(messages, temp=0.7, max_tokens=4096, models=None):
     for k in keys:
         for mdl in models:
             try:
+                payload = {"model": mdl, "messages": messages, "temperature": temp, "max_tokens": max_tokens}
+                if stream_cb:
+                    text, rs = _stream_openai("https://openrouter.ai/api/v1/chat/completions", payload,
+                                              {"Authorization": "Bearer " + k}, 150, stream_cb)
+                    if text:
+                        return text, rs
+                    last = "OpenRouter %s: vuoto" % mdl
+                    continue
                 r = requests.post("https://openrouter.ai/api/v1/chat/completions",
-                                  json={"model": mdl, "messages": messages, "temperature": temp,
-                                        "max_tokens": max_tokens},
-                                  headers={"Authorization": "Bearer " + k}, timeout=150)
+                                  json=payload, headers={"Authorization": "Bearer " + k}, timeout=150)
                 if r.status_code == 200:
                     msg = r.json()["choices"][0]["message"]
                     text = (msg.get("content") or "").strip()
@@ -196,7 +280,7 @@ def call_openrouter(messages, temp=0.7, max_tokens=4096, models=None):
                 else:
                     last = "OpenRouter %s %s" % (mdl, r.status_code)
             except Exception as e:
-                last = "OpenRouter: %s" % e
+                last = "OpenRouter %s: %s" % (mdl, e)
     raise RuntimeError(last)
 def chat_model_options():
     """Modelli scelibili nella chat: etichetta -> (servizio, modello). Automatico -> None."""
@@ -218,18 +302,18 @@ def chat_model_options():
             opts["OpenRouter · " + m] = ("openrouter", m)
     return opts
 def call_llm(messages, preferred_engine=None, reasoning_effort=None, temp=0.6, images=None, max_tokens=4096,
-             model_choice=None, failover=True):
+             model_choice=None, failover=True, stream_cb=None):
     eng = preferred_engine or st.session_state.get("engine", "Auto")
     eff = reasoning_effort or st.session_state.get("effort", "medium")
     pro = str(get_secret_val("GEMINI_PRO_MODEL", "gemini-2.5-pro") or "gemini-2.5-pro")
     def g():
-        return call_gemini(messages, temp, max_tokens, images)
+        return call_gemini(messages, temp, max_tokens, images, stream_cb=stream_cb)
     def gp():
-        return call_gemini(messages, temp, max_tokens, images, model=pro)
+        return call_gemini(messages, temp, max_tokens, images, model=pro, stream_cb=stream_cb)
     def q(e=None):
-        return call_groq(messages, e or eff, temp, max_tokens)
+        return call_groq(messages, e or eff, temp, max_tokens, stream_cb=stream_cb)
     def o():
-        return call_openrouter(messages, temp, max_tokens)
+        return call_openrouter(messages, temp, max_tokens, stream_cb=stream_cb)
     if images:
         steps = [("Gemini", g), ("Gemini Pro", gp)]
     elif eng.startswith("Google"):
@@ -241,11 +325,14 @@ def call_llm(messages, preferred_engine=None, reasoning_effort=None, temp=0.6, i
     if model_choice and not images:
         kind, mdl = model_choice
         if kind == "groq":
-            first = ("Groq · " + mdl, lambda: call_groq(messages, eff, temp, max_tokens, model=mdl))
+            first = ("Groq · " + mdl,
+                     lambda: call_groq(messages, eff, temp, max_tokens, model=mdl, stream_cb=stream_cb))
         elif kind == "gemini":
-            first = ("Gemini · " + mdl, lambda: call_gemini(messages, temp, max_tokens, None, model=mdl))
+            first = ("Gemini · " + mdl,
+                     lambda: call_gemini(messages, temp, max_tokens, None, model=mdl, stream_cb=stream_cb))
         else:
-            first = ("OpenRouter · " + mdl, lambda: call_openrouter(messages, temp, max_tokens, models=[mdl]))
+            first = ("OpenRouter · " + mdl,
+                     lambda: call_openrouter(messages, temp, max_tokens, models=[mdl], stream_cb=stream_cb))
         steps = ([first] + steps) if failover else [first]
     errors = []
     for label, fn in steps:
@@ -1177,6 +1264,7 @@ def _generate_answer(pend, msgs, chosen, failover):
     regen = bool(pend.get("regen"))
     with st.chat_message("assistant"):
         answer, engine, reasoning, sources = None, "", "", []
+        ph = st.empty()
         mm = None if regen else MEM_RE.match(prompt.strip())
         if mm:
             try:
@@ -1213,19 +1301,25 @@ def _generate_answer(pend, msgs, chosen, failover):
             if ctx_web:
                 system += "\n\nFonti web (cita come [n]; se non bastano, dillo):\n" + ctx_web
             hist = [{"role": m["role"], "content": m["content"]} for m in msgs[:-1][-12:]]
+            ph.markdown("⏳ _Sto ragionando…_" if pend["deep"] else "⏳ _Sto pensando…_")
+            tick = {"t": 0.0}
+            def _on_delta(txt):
+                t_now = time.time()
+                if t_now - tick["t"] >= 0.07:
+                    tick["t"] = t_now
+                    ph.markdown(txt + " ▌")
             try:
-                with st.spinner("💭 Sto ragionando…" if pend["deep"] else "Sto pensando…"):
-                    content, reasoning, engine = call_llm(
-                        [{"role": "system", "content": system}] + hist + [{"role": "user", "content": prompt}],
-                        reasoning_effort="high" if pend["deep"] else None,
-                        images=pend["images"] or None,
-                        max_tokens=6000 if pend["deep"] else 4096,
-                        model_choice=chosen, failover=failover)
+                content, reasoning, engine = call_llm(
+                    [{"role": "system", "content": system}] + hist + [{"role": "user", "content": prompt}],
+                    reasoning_effort="high" if pend["deep"] else None,
+                    images=pend["images"] or None,
+                    max_tokens=6000 if pend["deep"] else 4096,
+                    model_choice=chosen, failover=failover, stream_cb=_on_delta)
                 st.session_state["last_engine"] = engine
                 answer = content
             except Exception as e:
                 answer = "⚠️ Nessun motore AI ha risposto: %s" % e
-        st.markdown(answer)
+        ph.markdown(answer)
         if reasoning:
             with st.expander("💭 Ragionamento"):
                 st.markdown(reasoning)
@@ -1284,6 +1378,8 @@ def page_chat():
             is_last_user = (i == last_user) and not pend
             _render_msg(m, i, i == len(msgs) - 1, can_edit=is_last_user,
                         editing=is_last_user and edit_idx == i)
+        if not pend and edit_idx is None and msgs[-1].get("role") == "user":
+            st.button("🔄 Genera la risposta", key="act_retry", on_click=_regenerate)
         if pend:
             _generate_answer(pend, msgs, chosen, failover)
         files = _chat_controls(labels, msgs)
