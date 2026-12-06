@@ -536,12 +536,14 @@ def _bucket(dt):
 def new_chat():
     st.session_state["messages"] = []
     st.session_state["chat_doc"] = []
+    st.session_state["edit_idx"] = None
     st.session_state["upl_n"] = st.session_state.get("upl_n", 0) + 1
     st.session_state["page"] = CHAT
     invalidate("chats")
 def load_chat(msgs):
     st.session_state["messages"] = [dict(m) for m in msgs]
     st.session_state["chat_doc"] = []
+    st.session_state["edit_idx"] = None
     st.session_state["upl_n"] = st.session_state.get("upl_n", 0) + 1
     st.session_state["page"] = CHAT
 def extra_pages():
@@ -988,6 +990,7 @@ def _queue_message(text, files=None):
         text = "Analizza il file allegato e fammi un riassunto."
     if not text:
         return
+    st.session_state["edit_idx"] = None
     st.session_state["pending_send"] = {
         "text": text, "docs": docs, "images": images, "names": names,
         "deep": bool(st.session_state.get("deep_on", False)),
@@ -1069,6 +1072,7 @@ def _copy_button(text):
     components.html(html, height=42)
 def _regenerate():
     msgs = st.session_state.get("messages") or []
+    st.session_state["edit_idx"] = None
     idx = None
     for i in range(len(msgs) - 1, -1, -1):
         if msgs[i].get("role") == "user":
@@ -1080,6 +1084,37 @@ def _regenerate():
     del msgs[idx + 1:]
     st.session_state["regen_send"] = {
         "text": last_user["content"], "docs": [], "images": list(last_user.get("images") or []),
+        "names": [], "deep": bool(st.session_state.get("deep_on", False)),
+        "web": bool(st.session_state.get("web_on", False)), "regen": True,
+    }
+# ---- modifica dell'ultimo messaggio ----
+def _last_user_index(msgs):
+    for i in range(len(msgs) - 1, -1, -1):
+        if msgs[i].get("role") == "user":
+            return i
+    return -1
+def _start_edit(i):
+    msgs = st.session_state.get("messages") or []
+    if 0 <= i < len(msgs) and msgs[i].get("role") == "user":
+        st.session_state["edit_idx"] = i
+        st.session_state["edit_txt"] = str(msgs[i].get("content", ""))
+def _cancel_edit():
+    st.session_state["edit_idx"] = None
+def _apply_edit():
+    msgs = st.session_state.get("messages") or []
+    idx = st.session_state.get("edit_idx")
+    new = str(st.session_state.get("edit_txt", "")).strip()
+    st.session_state["edit_idx"] = None
+    if idx is None or idx < 0 or idx >= len(msgs) or msgs[idx].get("role") != "user" or not new:
+        return
+    if idx != _last_user_index(msgs):
+        return
+    msg = msgs[idx]
+    del msgs[idx + 1:]
+    msg["content"] = new
+    save_chat_async("user", ("\u200b" if idx == 0 else "") + new)
+    st.session_state["regen_send"] = {
+        "text": new, "docs": [], "images": list(msg.get("images") or []),
         "names": [], "deep": bool(st.session_state.get("deep_on", False)),
         "web": bool(st.session_state.get("web_on", False)), "regen": True,
     }
@@ -1112,7 +1147,13 @@ def _msg_actions(m, i, last):
     if last:
         with st.expander("📄 Testo semplice (con icona di copia)"):
             st.code(text, language="markdown")
-def _render_msg(m, i=0, last=False):
+def _render_msg(m, i=0, last=False, can_edit=False, editing=False):
+    if m["role"] == "user" and editing:
+        st.text_area("Modifica il messaggio", key="edit_txt", height=130, label_visibility="collapsed")
+        ec = st.columns([2, 1.3, 5])
+        ec[0].button("✅ Invia modifica", key="act_edok_%d" % i, on_click=_apply_edit, use_container_width=True)
+        ec[1].button("Annulla", key="act_edno_%d" % i, on_click=_cancel_edit, use_container_width=True)
+        return
     with st.chat_message(m["role"]):
         st.markdown(m["content"])
         if m.get("files"):
@@ -1128,6 +1169,9 @@ def _render_msg(m, i=0, last=False):
             if m.get("engine"):
                 st.markdown("<span class='chip'>⚙️ %s</span>" % esc(m["engine"]), unsafe_allow_html=True)
             _msg_actions(m, i, last)
+    if m["role"] == "user" and can_edit:
+        uc = st.columns([7, 1.8])
+        uc[1].button("✏️ Modifica", key="act_ed_%d" % i, on_click=_start_edit, args=(i,), use_container_width=True)
 def _generate_answer(pend, msgs, chosen, failover):
     prompt = pend["text"]
     regen = bool(pend.get("regen"))
@@ -1234,8 +1278,12 @@ def page_chat():
         st.write("")
         _suggestions()
     else:
+        last_user = _last_user_index(msgs)
+        edit_idx = st.session_state.get("edit_idx")
         for i, m in enumerate(msgs):
-            _render_msg(m, i, i == len(msgs) - 1)
+            is_last_user = (i == last_user) and not pend
+            _render_msg(m, i, i == len(msgs) - 1, can_edit=is_last_user,
+                        editing=is_last_user and edit_idx == i)
         if pend:
             _generate_answer(pend, msgs, chosen, failover)
         files = _chat_controls(labels, msgs)
