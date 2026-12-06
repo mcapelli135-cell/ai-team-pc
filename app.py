@@ -38,12 +38,19 @@ REMINDERS = "⏰ Promemoria"
 MEMORY = "🧠 Memoria"
 HISTORY = "🗂️ Cronologia"
 SETTINGS = "⚙️ Impostazioni"
-NAV = {
-    "Principale": [HOME, CHAT, TEAM],
+QUICK = [HOME, CHAT, TEAM]
+NAV_TOOLS = {
     "Ricerca": [SEARCH, VIDEO, MARKETS],
     "Strumenti": [STUDIO, DIAGRAMS, FILES, RADAR],
     "Automazione": [BRIEFING, REMINDERS, MEMORY, HISTORY],
 }
+TOOL_PAGES = [p for items in NAV_TOOLS.values() for p in items]
+EXTRA_ICONS = {
+    "Analisi_Finanza": "💹", "Heatmap_Mercato": "🟩", "Studio_AI": "🧪", "Modelli_AI": "🧬",
+    "Monitor_Modelli": "📡", "Qualita_AI": "⚖️", "Ricerca_Approfondita": "🔬",
+    "Documenti_AI": "📚", "Sentiment_Notizie": "📰",
+}
+UPLOAD_TYPES = ["pdf", "docx", "xlsx", "xls", "csv", "txt", "md", "png", "jpg", "jpeg"]
 SUGGESTIONS = [
     "📰 Riassumi le ultime notizie sull'intelligenza artificiale",
     "⏰ Ricordami tra 10 minuti di fare una pausa",
@@ -398,6 +405,109 @@ def extract_and_schedule_reminder(text, force=False):
         return "⚠️ Non sono riuscito a creare il promemoria: %s" % e
     extra = {"daily": " (ogni giorno)", "weekly": " (ogni settimana)", "monthly": " (ogni mese)"}.get(rep, "")
     return "✅ Promemoria impostato per il **%s**%s: %s" % (due.strftime("%d/%m/%Y %H:%M"), extra, msg)
+# ============================ CHAT RECENTI (dalla Cronologia) ============================
+def _parse_dt(s):
+    s = str(s or "").strip()
+    try:
+        m = re.search(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?", s)
+        if m:
+            g = [int(x) if x else 0 for x in m.groups()]
+            return datetime(g[0], g[1], g[2], g[3], g[4], g[5])
+        m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})[ ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?", s)
+        if m:
+            g = [int(x) if x else 0 for x in m.groups()]
+            return datetime(g[2], g[1], g[0], g[3], g[4], g[5])
+    except Exception:
+        return None
+    return None
+def _clean_title(t, n=34):
+    t = re.sub(r"[*_`#<>\[\]]", "", str(t or ""))
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t:
+        return "Nuova chat"
+    return t if len(t) <= n else t[:n].rstrip() + "…"
+def _chat_title(msgs):
+    for m in msgs:
+        if m.get("role") == "user":
+            return _clean_title(m.get("content"))
+    return "Nuova chat"
+def _group_chats(rows):
+    groups, cur, last = [], None, None
+    for dt, role, content in rows:
+        marker = role == "user" and content.startswith("\u200b")
+        if cur is None or marker or (dt - last).total_seconds() > 1800:
+            cur = {"start": dt, "msgs": []}
+            groups.append(cur)
+        cur["msgs"].append({"role": role, "content": content.lstrip("\u200b")})
+        last = dt
+    out = []
+    for g in groups:
+        first_user = ""
+        for m in g["msgs"]:
+            if m["role"] == "user":
+                first_user = m["content"]
+                break
+        if not first_user:
+            continue
+        g["title"] = _clean_title(first_user)
+        out.append(g)
+    out.sort(key=lambda g: g["start"], reverse=True)
+    return out[:60]
+def load_chat_groups():
+    def f():
+        try:
+            d = api_call("get_chats", {"q": "", "limit": 300}, timeout=30)
+        except Exception:
+            return []
+        items = d.get("chats") or d.get("items") or d.get("data") or []
+        rows = []
+        for i in items:
+            if str(i.get("source", "app")).lower() != "app":
+                continue
+            dt = _parse_dt(i.get("date"))
+            content = str(i.get("content") or "")
+            role = "user" if str(i.get("role")) == "user" else "assistant"
+            if dt and content:
+                rows.append((dt, role, content))
+        rows.sort(key=lambda x: x[0])
+        return _group_chats(rows)
+    try:
+        return cached("chats", f, 45)
+    except Exception:
+        return []
+def _bucket(dt):
+    d = (date.today() - dt.date()).days
+    if d <= 0:
+        return "Oggi"
+    if d == 1:
+        return "Ieri"
+    if d <= 7:
+        return "Ultimi 7 giorni"
+    if d <= 30:
+        return "Ultimi 30 giorni"
+    return "%s %d" % (MESI[dt.month - 1].capitalize(), dt.year)
+def new_chat():
+    st.session_state["messages"] = []
+    st.session_state["chat_doc"] = []
+    st.session_state["upl_n"] = st.session_state.get("upl_n", 0) + 1
+    st.session_state["page"] = CHAT
+    invalidate("chats")
+def load_chat(msgs):
+    st.session_state["messages"] = [dict(m) for m in msgs]
+    st.session_state["chat_doc"] = []
+    st.session_state["upl_n"] = st.session_state.get("upl_n", 0) + 1
+    st.session_state["page"] = CHAT
+def extra_pages():
+    out = []
+    try:
+        base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pages")
+        for fn in sorted(os.listdir(base)):
+            if fn.endswith(".py") and not fn.startswith("_"):
+                stem = fn[:-3]
+                out.append(("pages/" + fn, stem.replace("_", " "), EXTRA_ICONS.get(stem, "📄")))
+    except Exception:
+        pass
+    return out
 # ============================ EXPORT ============================
 def _latin(s):
     s = str(s).replace("•", "-").replace("–", "-").replace("—", "-").replace("’", "'").replace("“", '"').replace("”", '"')
@@ -582,46 +692,66 @@ def extract_text(f):
     return data.decode("utf-8", errors="ignore")
 # ============================ STILE / LAYOUT ============================
 def inject_css(wide=True):
-    css = """<style>
+    css = """<style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');</style><style>
+.stApp,.stApp button,.stApp input,.stApp textarea,[data-testid="stMarkdownContainer"]{font-family:'Inter',-apple-system,'Segoe UI',Roboto,sans-serif}
 .stApp{background:#141413;color:#ECEBE8}
 [data-testid="stHeader"]{background:transparent}
 #MainMenu,footer{visibility:hidden}
-.block-container{padding-top:2.2rem;padding-bottom:6rem}
+.block-container{padding-top:2.2rem;padding-bottom:7rem}
 .stApp p,.stApp label,.stApp li,.stMarkdown{color:#ECEBE8}
 h1,h2,h3,h4{color:#ECEBE8!important;font-weight:600}
-[data-testid="stSidebar"]{background:#1A1A18;border-right:1px solid #2E2E2B}
+[data-testid="stSidebarNav"]{display:none}
+[data-testid="stSidebar"]{background:#1A1A18;border-right:1px solid #2A2A27}
 [data-testid="stSidebar"] .stButton>button{justify-content:flex-start;text-align:left;border:none;background:transparent;color:#ECEBE8;font-weight:400;padding:.45rem .7rem}
 [data-testid="stSidebar"] .stButton>button:hover{background:#262624}
+[data-testid="stSidebar"] [data-testid="stExpander"]{background:transparent;border:1px solid #2A2A27;border-radius:12px}
+[data-testid="stSidebar"] a[data-testid="stPageLink-NavLink"]{border-radius:8px;color:#CFCDC6}
+[data-testid="stSidebar"] a[data-testid="stPageLink-NavLink"]:hover{background:#262624}
 .stButton>button,.stDownloadButton>button,[data-testid="stFormSubmitButton"]>button{border-radius:10px;border:1px solid #3A3A36;background:#1F1F1D;color:#ECEBE8}
 .stButton>button:hover,.stDownloadButton>button:hover{border-color:#D97757;color:#D97757}
 .stButton>button[kind="primary"],.stButton>button[data-testid="stBaseButton-primary"],[data-testid="stFormSubmitButton"]>button[kind="primary"]{background:#D97757;border-color:#D97757;color:#141413;font-weight:600}
 .stButton>button[kind="primary"]:hover,.stButton>button[data-testid="stBaseButton-primary"]:hover{background:#E58A6C;color:#141413}
 [data-testid="stSidebar"] .stButton>button[kind="primary"],[data-testid="stSidebar"] .stButton>button[data-testid="stBaseButton-primary"]{background:rgba(217,119,87,.18);border:none;color:#D97757;font-weight:600}
 .stTextInput input,.stTextArea textarea,.stNumberInput input,.stDateInput input,.stTimeInput input{background:#1F1F1D!important;color:#ECEBE8!important;border:1px solid #3A3A36!important;border-radius:10px!important}
-[data-baseweb="select"]>div{background:#1F1F1D!important;color:#ECEBE8!important;border-color:#3A3A36!important;border-radius:10px!important}
-[data-testid="stChatInput"] textarea{color:#ECEBE8!important}
+[data-baseweb="select"]>div{background:#1F1F1D!important;color:#ECEBE8!important;border-color:#3A3A36!important;border-radius:12px!important}
 [data-testid="stMetric"]{background:#1F1F1D;border:1px solid #2E2E2B;border-radius:12px;padding:12px 16px}
 [data-testid="stExpander"]{border:1px solid #2E2E2B;border-radius:12px;background:#1A1A18}
 .pg-title{font-size:1.9rem;font-weight:600;color:#ECEBE8;margin-bottom:.1rem}
 .pg-sub{color:#A8A69E;margin-bottom:1.2rem}
-.brand{font-size:1.25rem;font-weight:700;color:#D97757;padding:.2rem .4rem 1rem}
+.brand{display:flex;align-items:center;gap:.55rem;font-size:1.3rem;font-weight:700;color:#ECEBE8;padding:.1rem .4rem .8rem}
+.brand span{color:#D97757;font-size:1.6rem;line-height:1}
 .nav-group{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:#8A887F;padding:.9rem .5rem .2rem}
-.hero{text-align:center;margin:2.2rem 0 1.6rem}
-.hero h1{font-size:2.4rem;font-weight:600;margin-bottom:.4rem}
-.hero p{color:#A8A69E;font-size:1.05rem}
+.rec-group{font-size:.74rem;color:#8A887F;font-weight:500;padding:.8rem .6rem .15rem}
 .card{background:#1F1F1D;border:1px solid #2E2E2B;border-radius:14px;padding:14px 18px;margin-bottom:10px}
 .login-title{font-size:2rem;font-weight:700;color:#D97757;text-align:center;margin:3rem 0 1rem}
-[data-testid="stChatMessage"]{background:transparent;border:none;padding:.8rem .2rem;gap:.8rem}
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]){background:#1F1F1D;border:1px solid #2E2E2B;border-radius:16px;padding:.8rem 1rem}
-[data-testid="stChatMessage"] p{line-height:1.65;font-size:1.02rem}
+.stApp [data-testid="stSidebar"] [class*="st-key-newchat"] button{height:2.8rem;border-radius:999px;background:#2B2B28;border:1px solid #3A3A36;color:#ECEBE8;font-weight:600;justify-content:center;text-align:center}
+.stApp [data-testid="stSidebar"] [class*="st-key-newchat"] button:hover{background:#2B2B28;border-color:#D97757;color:#D97757}
+.stApp [data-testid="stSidebar"] [class*="st-key-hc_"] button{font-size:.88rem;color:#CFCDC6;padding:.32rem .6rem;min-height:2rem;border-radius:8px}
+.stApp [data-testid="stSidebar"] [class*="st-key-hc_"] button p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hero2{text-align:center;margin:16vh 0 1.4rem}
+.hero2 .logo{color:#D97757;font-size:2.3rem;margin-right:.6rem;vertical-align:-.1em}
+.hero2 .t{font-size:2.1rem;font-weight:600;letter-spacing:-.01em}
+[data-testid="stChatMessage"]{background:transparent;border:none;padding:.6rem 0;gap:.8rem}
+[data-testid="stChatMessageAvatarUser"],[data-testid="stChatMessageAvatarAssistant"],[data-testid="stChatMessageAvatarCustom"]{display:none}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]){background:#232321;border:1px solid #2E2E2B;border-radius:18px;padding:.7rem 1rem;width:fit-content;max-width:85%;margin-left:auto}
+[data-testid="stChatMessage"] p{line-height:1.7;font-size:1.02rem}
 [data-testid="stChatMessage"] li{line-height:1.6}
-[data-testid="stChatInput"]{border:1px solid #3A3A36;border-radius:18px;background:#1F1F1D}
+[data-testid="stChatInput"]{background:#1F1F1D;border:1px solid #3A3A36;border-radius:24px;box-shadow:0 6px 28px rgba(0,0,0,.28)}
 [data-testid="stChatInput"]:focus-within{border-color:#D97757}
+[data-testid="stChatInput"] div,[data-testid="stChatInput"] textarea{background:transparent!important;border-color:transparent!important;box-shadow:none!important;color:#ECEBE8!important}
+[data-testid="stChatInputSubmitButton"]:not(:disabled){background:#D97757!important;color:#141413!important;border-radius:50%}
 [data-testid="stBottom"]>div,[data-testid="stBottomBlockContainer"]{background:#141413}
 .chip-row{display:flex;gap:.5rem;flex-wrap:wrap;margin:.2rem 0 .6rem}
 .chip{display:inline-block;background:#1F1F1D;border:1px solid #2E2E2B;border-radius:999px;padding:.12rem .7rem;font-size:.78rem;color:#A8A69E}
 .chip b{color:#D97757;font-weight:600}
-[class*="st-key-sug"] button{text-align:left;justify-content:flex-start;height:auto;white-space:normal;padding:.9rem 1rem;border-radius:14px;line-height:1.4}
+[data-testid="stPopover"] button{border-radius:999px;border:1px solid #3A3A36;background:#1F1F1D;min-height:2.3rem}
+[data-testid="stPopoverBody"]{background:#1F1F1D;border:1px solid #3A3A36;border-radius:16px}
+.stApp [class*="st-key-pill"] button{border-radius:999px;font-size:.84rem;white-space:nowrap;padding:.2rem .8rem;min-height:2.3rem;background:transparent;border:1px solid #3A3A36;color:#C9C7BF}
+.stApp [class*="st-key-pill"] button:hover{border-color:#D97757;color:#D97757}
+.stApp [class*="st-key-pill"] button[kind="primary"],.stApp [class*="st-key-pill"] button[data-testid="stBaseButton-primary"]{background:rgba(217,119,87,.16);border-color:#D97757;color:#D97757;font-weight:500}
+.stApp [class*="st-key-ctl"] button{border-radius:999px;min-height:2.3rem;padding:.2rem}
+.stApp [class*="st-key-sug"] button{background:transparent;border:none;color:#A8A69E;justify-content:flex-start;text-align:left;padding:.55rem .7rem;border-radius:12px;font-size:.98rem;height:auto;white-space:normal}
+.stApp [class*="st-key-sug"] button:hover{background:#1F1F1D;color:#ECEBE8}
 </style>"""
     css += "<style>.block-container{max-width:%s}</style>" % ("1200px" if wide else "900px")
     st.markdown(css, unsafe_allow_html=True)
@@ -643,21 +773,66 @@ def check_password():
         else:
             st.error("Password errata")
     return False
+def _nav_button(p, cur):
+    st.button(p, key="nav_" + p, on_click=set_page, args=(p,), use_container_width=True,
+              type="primary" if p == cur else "secondary")
 def sidebar():
+    cur = st.session_state.get("page", HOME)
     with st.sidebar:
-        st.markdown("<div class='brand'>🤖 AI Team</div>", unsafe_allow_html=True)
-        cur = st.session_state.get("page", HOME)
-        for group, items in NAV.items():
-            st.markdown("<div class='nav-group'>%s</div>" % group, unsafe_allow_html=True)
-            for p in items:
-                st.button(p, key="nav_" + p, on_click=set_page, args=(p,), use_container_width=True,
-                          type="primary" if p == cur else "secondary")
+        st.markdown("<div class='brand'><span>✳</span>AI Team</div>", unsafe_allow_html=True)
+        st.button("＋  Nuova chat", key="newchat", on_click=new_chat, use_container_width=True)
+        st.write("")
+        for p in QUICK:
+            _nav_button(p, cur)
+        with st.expander("🧰 Strumenti e pagine", expanded=cur in TOOL_PAGES):
+            for group, items in NAV_TOOLS.items():
+                st.markdown("<div class='nav-group'>%s</div>" % group, unsafe_allow_html=True)
+                for p in items:
+                    _nav_button(p, cur)
+            extras = extra_pages()
+            if extras:
+                st.markdown("<div class='nav-group'>Pagine extra</div>", unsafe_allow_html=True)
+                for path, label, icon in extras:
+                    try:
+                        st.page_link(path, label=label, icon=icon)
+                    except Exception:
+                        st.caption("%s %s" % (icon, label))
+        st.markdown("<div class='nav-group'>Chat</div>", unsafe_allow_html=True)
+        q = st.text_input("Cerca", key="chat_q", placeholder="Cerca nelle chat", label_visibility="collapsed")
+        ql = q.strip().lower()
+        cur_msgs = st.session_state.get("messages") or []
+        cur_title = _chat_title(cur_msgs)
+        rows = []
+        if cur_msgs and (not ql or any(ql in str(m.get("content", "")).lower() for m in cur_msgs)):
+            rows.append(("In corso", cur_title, None, True))
+        for g in load_chat_groups():
+            if cur_msgs and g["title"].lower() == cur_title.lower():
+                continue
+            if ql and not any(ql in m["content"].lower() for m in g["msgs"]):
+                continue
+            rows.append((_bucket(g["start"]), g["title"], g["msgs"], False))
+        limit = 40 if st.session_state.get("rec_all") else 10
+        last_b = None
+        for i, (b, title, gm, is_cur) in enumerate(rows[:limit]):
+            if b != last_b:
+                st.markdown("<div class='rec-group'>%s</div>" % esc(b), unsafe_allow_html=True)
+                last_b = b
+            if is_cur:
+                st.button(title, key="hc_cur", on_click=set_page, args=(CHAT,), use_container_width=True,
+                          type="primary" if cur == CHAT else "secondary")
+            else:
+                st.button(title, key="hc_%d" % i, on_click=load_chat, args=(gm,), use_container_width=True)
+        if len(rows) > limit:
+            st.button("Mostra altre (%d)" % (len(rows) - limit), key="rec_more",
+                      on_click=lambda: st.session_state.update(rec_all=True), use_container_width=True)
+        if not rows:
+            st.caption("Nessuna chat trovata.")
         st.divider()
-        st.button(SETTINGS, key="nav_" + SETTINGS, on_click=set_page, args=(SETTINGS,), use_container_width=True,
-                  type="primary" if cur == SETTINGS else "secondary")
+        _nav_button(SETTINGS, cur)
         with st.expander("🤖 Motore AI"):
             st.selectbox("Motore", ENGINES, key="engine")
             st.select_slider("Ragionamento", options=["low", "medium", "high"], value="medium", key="effort")
+            st.checkbox("Chat: se il modello scelto non risponde, prova gli altri", value=True, key="chat_failover")
             st.caption("Ultimo usato: %s" % st.session_state.get("last_engine", "-"))
 # ============================ PAGINE ============================
 def page_home():
@@ -730,10 +905,11 @@ def page_home():
         st.caption("Nessuna notizia trovata.")
     for n in news:
         st.markdown("- [%s](%s)" % (n["title"], n["link"]))
+# ---------------------------- CHAT ----------------------------
 def _save_chat_model():
     st.session_state["chat_model_saved"] = st.session_state.get("chat_model_w", AUTO_LABEL)
-def _save_chat_failover():
-    st.session_state["chat_failover_saved"] = bool(st.session_state.get("chat_failover_w", True))
+def _toggle(key):
+    st.session_state[key] = not st.session_state.get(key, False)
 def _chat_as_markdown(msgs):
     parts = ["# Conversazione - %s\n" % datetime.now().strftime("%d/%m/%Y %H:%M")]
     for m in msgs:
@@ -742,58 +918,93 @@ def _chat_as_markdown(msgs):
         if m.get("engine"):
             parts.append("_Modello: %s_\n" % m["engine"])
     return "\n".join(parts)
-def page_chat():
-    msgs = st.session_state.setdefault("messages", [])
-    opts = chat_model_options()
-    labels = list(opts.keys())
+def _queue_message(text, files=None):
+    docs, images, names = [], [], []
+    for f in files or []:
+        names.append(f.name)
+        low = f.name.lower()
+        if low.endswith((".png", ".jpg", ".jpeg")):
+            images.append(("image/png" if low.endswith(".png") else "image/jpeg", f.getvalue()))
+        else:
+            try:
+                docs.append((f.name, clip(extract_text(f), 30000)))
+            except Exception as e:
+                docs.append((f.name, "[Impossibile leggere il file: %s]" % e))
+    text = (text or "").strip()
+    if not text and (docs or images):
+        text = "Analizza il file allegato e fammi un riassunto."
+    if not text:
+        return
+    st.session_state["pending_send"] = {
+        "text": text, "docs": docs, "images": images, "names": names,
+        "deep": bool(st.session_state.get("deep_on", False)),
+        "web": bool(st.session_state.get("web_on", False)),
+    }
+    if files:
+        st.session_state["upl_n"] = st.session_state.get("upl_n", 0) + 1
+def _pick_suggestion(s):
+    _queue_message(s.split(" ", 1)[1], [])
+def _popover(dg, label):
+    try:
+        return dg.popover(label, use_container_width=True)
+    except Exception:
+        return dg.expander(label)
+def _hero():
+    h = datetime.now().hour
+    greet = "Buongiorno" if h < 13 else ("Buon pomeriggio" if h < 18 else "Buonasera")
+    st.markdown("<div class='hero2'><span class='logo'>✳</span><span class='t'>%s. Come posso aiutarti?</span></div>" % greet,
+                unsafe_allow_html=True)
+def _suggestions():
+    for i, s in enumerate(SUGGESTIONS):
+        st.button(s, key="sug%d" % i, on_click=_pick_suggestion, args=(s,), use_container_width=True)
+def _chat_controls(labels, msgs):
+    has_msgs = bool(msgs)
     saved = st.session_state.get("chat_model_saved", AUTO_LABEL)
     if saved not in labels:
         saved = AUTO_LABEL
-    tb1, tb2, tb3, tb4 = st.columns([5, 3, 1, 1])
-    tb1.selectbox("🧠 Modello", labels, index=labels.index(saved), key="chat_model_w",
-                  on_change=_save_chat_model)
-    tb2.markdown("<div style='height:1.9rem'></div>", unsafe_allow_html=True)
-    tb2.checkbox("Se non risponde, prova gli altri", value=st.session_state.get("chat_failover_saved", True),
-                 key="chat_failover_w", on_change=_save_chat_failover)
-    tb3.markdown("<div style='height:1.7rem'></div>", unsafe_allow_html=True)
-    if tb3.button("🗑️", key="new_chat", help="Nuova chat", use_container_width=True, disabled=not msgs):
-        st.session_state["messages"] = []
-        st.rerun()
-    tb4.markdown("<div style='height:1.7rem'></div>", unsafe_allow_html=True)
-    tb4.download_button("⬇️", data=_chat_as_markdown(msgs).encode("utf-8"), file_name="chat.md",
-                        mime="text/markdown", key="chat_dl", help="Scarica la conversazione",
-                        use_container_width=True, disabled=not msgs)
-    chosen_label = st.session_state.get("chat_model_w", saved)
-    if chosen_label not in opts:
-        chosen_label = AUTO_LABEL
-    chosen = opts.get(chosen_label)
-    failover = bool(st.session_state.get("chat_failover_w", True))
-    st.markdown("<div class='chip-row'><span class='chip'>🧠 <b>%s</b></span><span class='chip'>🔁 Failover %s</span></div>" % (
-        esc(chosen_label), "attivo" if failover else "disattivato"), unsafe_allow_html=True)
-    if not msgs:
-        st.markdown("<div class='hero'><h1>Come posso aiutarti oggi?</h1>"
-                    "<p>Scrivi una domanda, chiedimi un promemoria o salva qualcosa in memoria.</p></div>",
-                    unsafe_allow_html=True)
-        cols = st.columns(2)
-        for i, s in enumerate(SUGGESTIONS):
-            with cols[i % 2]:
-                st.button(s, key="sug%d" % i, use_container_width=True,
-                          on_click=lambda t=s: st.session_state.update(pending_prompt=t.split(" ", 1)[1]))
-    for m in msgs:
-        with st.chat_message(m["role"]):
-            st.markdown(m["content"])
+    deep = bool(st.session_state.get("deep_on", False))
+    web = bool(st.session_state.get("web_on", False))
+    upl_key = "upl_%d" % st.session_state.get("upl_n", 0)
+    nprev = len(st.session_state.get(upl_key) or [])
+    cols = st.columns([1, 5, 4, 4, 1, 1] if has_msgs else [1, 5, 4, 4])
+    with _popover(cols[0], ("📎 %d" % nprev) if nprev else "＋"):
+        files = st.file_uploader("Allega file", type=UPLOAD_TYPES, accept_multiple_files=True, key=upl_key)
+        st.caption("PDF, Word, Excel, CSV, testo e immagini. Il documento resta disponibile finché non apri una nuova chat.")
+    cols[1].selectbox("Modello", labels, index=labels.index(saved), key="chat_model_w",
+                      on_change=_save_chat_model, label_visibility="collapsed")
+    cols[2].button("💭 Pensiero profondo", key="pill_deep", on_click=_toggle, args=("deep_on",),
+                   type="primary" if deep else "secondary", use_container_width=True,
+                   help="Ragionamento più lungo (ha effetto sui modelli Groq gpt-oss)")
+    cols[3].button("🌐 Ricerca intelligente", key="pill_web", on_click=_toggle, args=("web_on",),
+                   type="primary" if web else "secondary", use_container_width=True,
+                   help="Cerca sul web prima di rispondere e cita le fonti")
+    if has_msgs:
+        cols[4].button("🗑️", key="ctl_new", on_click=new_chat, help="Nuova chat", use_container_width=True)
+        cols[5].download_button("⬇️", data=_chat_as_markdown(msgs).encode("utf-8"), file_name="chat.md",
+                                mime="text/markdown", key="ctl_dl", help="Scarica la conversazione",
+                                use_container_width=True)
+    if files:
+        st.caption("📎 " + ", ".join(f.name for f in files))
+    return files
+def _render_msg(m):
+    with st.chat_message(m["role"]):
+        st.markdown(m["content"])
+        if m.get("files"):
+            st.markdown("<div class='chip-row'>%s</div>" % "".join(
+                "<span class='chip'>📎 %s</span>" % esc(n) for n in m["files"]), unsafe_allow_html=True)
+        if m["role"] == "assistant":
+            if m.get("reasoning"):
+                with st.expander("💭 Ragionamento"):
+                    st.markdown(m["reasoning"])
+            if m.get("sources"):
+                with st.expander("🔗 Fonti (%d)" % len(m["sources"])):
+                    render_sources(m["sources"])
             if m.get("engine"):
                 st.markdown("<span class='chip'>⚙️ %s</span>" % esc(m["engine"]), unsafe_allow_html=True)
-    typed = st.chat_input("Scrivi un messaggio…")
-    prompt = typed or st.session_state.pop("pending_prompt", None)
-    if not prompt:
-        return
-    msgs.append({"role": "user", "content": prompt})
-    save_chat_async("user", prompt)
-    with st.chat_message("user"):
-        st.markdown(prompt)
+def _generate_answer(pend, msgs, chosen, failover):
+    prompt = pend["text"]
     with st.chat_message("assistant"):
-        answer, engine, reasoning = None, "", ""
+        answer, engine, reasoning, sources = None, "", "", []
         mm = MEM_RE.match(prompt.strip())
         if mm:
             try:
@@ -802,7 +1013,8 @@ def page_chat():
                 answer = "🧠 Ok, lo ricorderò: **%s**" % mm.group(1).strip()
             except Exception as e:
                 answer = "⚠️ Non sono riuscito a salvare in memoria: %s" % e
-        if answer is None:
+        has_att = bool(pend["docs"] or pend["images"])
+        if answer is None and not has_att and REM_HINT.search(prompt):
             with st.spinner("Controllo se è un promemoria…"):
                 answer = extract_and_schedule_reminder(prompt)
         if answer is None:
@@ -811,16 +1023,31 @@ def page_chat():
                 memo = "\n".join("- " + x["content"] for x in get_memories()[-20:])
             except Exception:
                 pass
+            docs_all = list(st.session_state.get("chat_doc") or []) + list(pend["docs"])
+            st.session_state["chat_doc"] = docs_all[-3:]
+            ctx_web = ""
+            if pend["web"]:
+                with st.spinner("🌐 Cerco sul web…"):
+                    ctx_web, sources = gather_sources(clip(prompt, 200), 5, 4, 2)
             now = datetime.now()
             system = ("Sei un assistente AI personale, preciso e cordiale. Rispondi in italiano, in modo chiaro, "
-                      "usando Markdown quando serve. Data e ora attuali: %s %s.%s" % (
-                          GIORNI[now.weekday()], now.strftime("%d/%m/%Y %H:%M"),
-                          ("\nCose che sai dell'utente:\n" + memo) if memo else ""))
+                      "usando Markdown quando serve. Data e ora attuali: %s %s." % (
+                          GIORNI[now.weekday()], now.strftime("%d/%m/%Y %H:%M")))
+            if memo:
+                system += "\nCose che sai dell'utente:\n" + memo
+            if docs_all:
+                system += "\n\nDocumenti allegati dall'utente (usali per rispondere):\n" + clip(
+                    "\n\n".join("=== %s ===\n%s" % (d[0], d[1]) for d in docs_all), 45000)
+            if ctx_web:
+                system += "\n\nFonti web (cita come [n]; se non bastano, dillo):\n" + ctx_web
             hist = [{"role": m["role"], "content": m["content"]} for m in msgs[:-1][-12:]]
             try:
-                with st.spinner("Sto pensando…"):
+                with st.spinner("💭 Sto ragionando…" if pend["deep"] else "Sto pensando…"):
                     content, reasoning, engine = call_llm(
                         [{"role": "system", "content": system}] + hist + [{"role": "user", "content": prompt}],
+                        reasoning_effort="high" if pend["deep"] else None,
+                        images=pend["images"] or None,
+                        max_tokens=6000 if pend["deep"] else 4096,
                         model_choice=chosen, failover=failover)
                 st.session_state["last_engine"] = engine
                 answer = content
@@ -830,11 +1057,50 @@ def page_chat():
         if reasoning:
             with st.expander("💭 Ragionamento"):
                 st.markdown(reasoning)
+        if sources:
+            with st.expander("🔗 Fonti (%d)" % len(sources)):
+                render_sources(sources)
         if engine:
             st.markdown("<span class='chip'>⚙️ %s</span>" % esc(engine), unsafe_allow_html=True)
-    msgs.append({"role": "assistant", "content": answer, "engine": engine})
-    save_chat_async("assistant", answer)
+    msgs.append({"role": "assistant", "content": answer, "engine": engine,
+                 "reasoning": reasoning, "sources": sources})
+    if not str(answer).startswith("⚠️"):
+        save_chat_async("assistant", answer)
+    invalidate("chats")
     st.rerun()
+def page_chat():
+    msgs = st.session_state.setdefault("messages", [])
+    pend = st.session_state.pop("pending_send", None)
+    if pend:
+        msgs.append({"role": "user", "content": pend["text"], "files": pend["names"]})
+        save_chat_async("user", ("\u200b" if len(msgs) == 1 else "") + pend["text"])
+    opts = chat_model_options()
+    labels = list(opts.keys())
+    saved = st.session_state.get("chat_model_saved", AUTO_LABEL)
+    if saved not in opts:
+        saved = AUTO_LABEL
+    chosen = opts.get(saved)
+    failover = bool(st.session_state.get("chat_failover", True))
+    typed = None
+    files = []
+    if not msgs:
+        st.markdown("<style>.block-container{max-width:780px}</style>", unsafe_allow_html=True)
+        _hero()
+        with st.container():
+            typed = st.chat_input("Scrivi un messaggio a AI Team…", key="chat_in_hero")
+        files = _chat_controls(labels, msgs)
+        st.write("")
+        _suggestions()
+    else:
+        for m in msgs:
+            _render_msg(m)
+        if pend:
+            _generate_answer(pend, msgs, chosen, failover)
+        files = _chat_controls(labels, msgs)
+        typed = st.chat_input("Scrivi un messaggio a AI Team…", key="chat_in")
+    if typed is not None and str(typed).strip():
+        _queue_message(str(typed).strip(), files)
+        st.rerun()
 def page_team():
     header(TEAM, "Reporter → Analyst → Reviewer lavorano in sequenza sul tuo compito.")
     task = st.text_area("Compito per il team", height=110, key="team_task",
@@ -1285,7 +1551,7 @@ def page_history():
     for i in items:
         role = "user" if i.get("role") == "user" else "assistant"
         with st.chat_message(role):
-            st.markdown(i.get("content", ""))
+            st.markdown(str(i.get("content", "")).lstrip("\u200b"))
             st.caption("%s · %s" % (str(i.get("date", ""))[:16], i.get("source", "")))
     st.divider()
     with st.expander("⚠️ Zona pericolosa"):
@@ -1293,6 +1559,7 @@ def page_history():
         if st.button("🗑️ Cancella tutto", key="h_clear", disabled=not ok):
             try:
                 api_call("clear_chats")
+                invalidate("chats")
                 st.success("Cronologia cancellata.")
                 st.rerun()
             except Exception as e:
