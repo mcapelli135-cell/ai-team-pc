@@ -78,6 +78,10 @@ DOSSIER_SYS = ("Sei un ricercatore. Con le fonti numerate fornite scrivi in ital
 TITLE_SYS = ("Scrivi un titolo di massimo 5 parole, in italiano, per questa conversazione. "
              "Rispondi SOLO con il titolo, senza virgolette, senza punto finale, senza spiegazioni.")
 TITLE_TAG = "TITLE§§"
+FOLLOW_SYS = ("Proponi esattamente 3 possibili domande successive che l'utente potrebbe voler fare dopo questa risposta. "
+              "Scrivile in italiano, in prima persona, come se le scrivesse l'utente, brevi (massimo 12 parole), "
+              "diverse tra loro e concrete. Rispondi SOLO con le 3 domande, una per riga, senza numeri, "
+              "senza trattini, senza virgolette e senza commenti.")
 # ============================ SECRETS / CHIAVI ============================
 def get_secret_val(name, default=""):
     try:
@@ -547,6 +551,29 @@ def _make_title(question, answer):
     t = t.splitlines()[0] if t else ""
     t = t.strip(" \"'«»“”.*#")
     return _clean_title(t, 40) if t else ""
+def _make_followups(question, answer):
+    """Chiede all'AI 3 possibili domande successive. Se qualcosa va storto restituisce una lista vuota."""
+    keep = st.session_state.get("last_engine")
+    raw = ""
+    try:
+        raw = ask("Domanda dell'utente: %s\n\nRisposta dell'assistente: %s" % (clip(question, 400), clip(answer, 1200)),
+                  system=FOLLOW_SYS, temp=0.6, effort="low", engine="Auto", max_tokens=400)
+    except Exception:
+        raw = ""
+    if keep is not None:
+        st.session_state["last_engine"] = keep
+    out = []
+    for line in str(raw or "").splitlines():
+        t = re.sub(r"^\s*(?:[-*•]+|\d+[\.\)])\s*", "", line)
+        t = t.strip(" \"'«»“”*#`")
+        if len(t) < 8 or len(t) > 140:
+            continue
+        if t.lower() in [x.lower() for x in out]:
+            continue
+        out.append(t)
+        if len(out) == 3:
+            break
+    return out
 def _group_chats(rows):
     groups, cur, last = [], None, None
     for dt, role, content in rows:
@@ -888,6 +915,8 @@ h1,h2,h3,h4{color:#ECEBE8!important;font-weight:600}
 .stApp [class*="st-key-ctl"] button{border-radius:999px;min-height:2.3rem;padding:.2rem}
 .stApp [class*="st-key-sug"] button{background:transparent;border:none;color:#A8A69E;justify-content:flex-start;text-align:left;padding:.55rem .7rem;border-radius:12px;font-size:.98rem;height:auto;white-space:normal}
 .stApp [class*="st-key-sug"] button:hover{background:#1F1F1D;color:#ECEBE8}
+.stApp [class*="st-key-fu_"] button{background:transparent;border:1px solid #2E2E2B;color:#C9C7BF;justify-content:flex-start;text-align:left;padding:.5rem .9rem;border-radius:14px;font-size:.95rem;height:auto;white-space:normal}
+.stApp [class*="st-key-fu_"] button:hover{background:#1F1F1D;border-color:#D97757;color:#D97757}
 .stApp [class*="st-key-act"] button{border-radius:10px;min-height:2.4rem;padding:.1rem .6rem;font-size:.85rem;background:#1F1F1D;border:1px solid #3A3A36;color:#C9C7BF}
 .stApp [class*="st-key-act"] button:hover{border-color:#D97757;color:#D97757}
 </style>"""
@@ -975,6 +1004,8 @@ def sidebar():
             st.selectbox("Motore", ENGINES, key="engine")
             st.select_slider("Ragionamento", options=["low", "medium", "high"], value="medium", key="effort")
             st.checkbox("Chat: se il modello scelto non risponde, prova gli altri", value=True, key="chat_failover")
+            st.checkbox("Chat: proponi 3 domande successive (1 richiesta AI in più)", value=True,
+                        key="chat_followups")
             st.caption("Ultimo usato: %s" % st.session_state.get("last_engine", "-"))
 # ============================ PAGINE ============================
 def page_home():
@@ -1087,6 +1118,8 @@ def _queue_message(text, files=None):
         st.session_state["upl_n"] = st.session_state.get("upl_n", 0) + 1
 def _pick_suggestion(s):
     _queue_message(s.split(" ", 1)[1], [])
+def _pick_followup(q):
+    _queue_message(q, [])
 def _popover(dg, label):
     try:
         return dg.popover(label, use_container_width=True)
@@ -1259,6 +1292,10 @@ def _render_msg(m, i=0, last=False, can_edit=False, editing=False):
     if m["role"] == "user" and can_edit:
         uc = st.columns([7, 1.8])
         uc[1].button("✏️ Modifica", key="act_ed_%d" % i, on_click=_start_edit, args=(i,), use_container_width=True)
+    if m["role"] == "assistant" and last and m.get("followups"):
+        st.caption("💡 Per continuare:")
+        for j, fq in enumerate(m["followups"]):
+            st.button(fq, key="fu_%d_%d" % (i, j), on_click=_pick_followup, args=(fq,), use_container_width=True)
 def _generate_answer(pend, msgs, chosen, failover):
     prompt = pend["text"]
     regen = bool(pend.get("regen"))
@@ -1328,8 +1365,9 @@ def _generate_answer(pend, msgs, chosen, failover):
                 render_sources(sources)
         if engine:
             st.markdown("<span class='chip'>⚙️ %s</span>" % esc(engine), unsafe_allow_html=True)
-    msgs.append({"role": "assistant", "content": answer, "engine": engine,
-                 "reasoning": reasoning, "sources": sources})
+    amsg = {"role": "assistant", "content": answer, "engine": engine,
+            "reasoning": reasoning, "sources": sources}
+    msgs.append(amsg)
     if not str(answer).startswith("⚠️"):
         save_chat_async("assistant", answer)
     # titolo automatico: solo alla prima risposta di una chat nuova
@@ -1342,6 +1380,12 @@ def _generate_answer(pend, msgs, chosen, failover):
             if ttl:
                 titles[key] = ttl
                 save_chat_async("assistant", TITLE_TAG + key + "§§" + ttl, source="titolo")
+    # domande successive cliccabili (1 richiesta AI in più)
+    if engine and not str(answer).startswith("⚠️") and st.session_state.get("chat_followups", True):
+        with st.spinner("Preparo le domande successive…"):
+            fu = _make_followups(prompt, answer)
+        if fu:
+            amsg["followups"] = fu
     invalidate("chats")
     st.rerun()
 def page_chat():
