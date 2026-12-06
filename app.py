@@ -752,6 +752,8 @@ h1,h2,h3,h4{color:#ECEBE8!important;font-weight:600}
 .stApp [class*="st-key-ctl"] button{border-radius:999px;min-height:2.3rem;padding:.2rem}
 .stApp [class*="st-key-sug"] button{background:transparent;border:none;color:#A8A69E;justify-content:flex-start;text-align:left;padding:.55rem .7rem;border-radius:12px;font-size:.98rem;height:auto;white-space:normal}
 .stApp [class*="st-key-sug"] button:hover{background:#1F1F1D;color:#ECEBE8}
+.stApp [class*="st-key-act"] button{border-radius:10px;min-height:2.4rem;padding:.1rem .6rem;font-size:.85rem;background:#1F1F1D;border:1px solid #3A3A36;color:#C9C7BF}
+.stApp [class*="st-key-act"] button:hover{border-color:#D97757;color:#D97757}
 </style>"""
     css += "<style>.block-container{max-width:%s}</style>" % ("1200px" if wide else "900px")
     st.markdown(css, unsafe_allow_html=True)
@@ -986,7 +988,80 @@ def _chat_controls(labels, msgs):
     if files:
         st.caption("📎 " + ", ".join(f.name for f in files))
     return files
-def _render_msg(m):
+# ---- pulsanti sotto le risposte (Copia / Rigenera / Telegram) ----
+def _notify(msg, ok=True):
+    try:
+        st.toast(msg)
+    except Exception:
+        if ok:
+            st.success(msg)
+        else:
+            st.error(msg)
+def _copy_button(text):
+    safe = json.dumps(str(text)).replace("</", "<\\/")
+    html = ("<html><head><meta charset='utf-8'></head><body style='margin:0;background:transparent'>"
+            "<button id='b' style='width:100%;height:38px;border-radius:10px;border:1px solid #3A3A36;"
+            "background:#1F1F1D;color:#C9C7BF;font:500 13.5px Inter,Segoe UI,Arial,sans-serif;cursor:pointer'>"
+            "📋 Copia</button>"
+            "<script>"
+            "const T=__T__;const b=document.getElementById('b');"
+            "function fb(){const a=document.createElement('textarea');a.value=T;a.style.position='fixed';"
+            "a.style.opacity='0';document.body.appendChild(a);a.select();let ok=false;"
+            "try{ok=document.execCommand('copy');}catch(e){}document.body.removeChild(a);return ok;}"
+            "b.onclick=async()=>{let ok=false;try{await navigator.clipboard.writeText(T);ok=true;}"
+            "catch(e){ok=fb();}"
+            "b.textContent=ok?'✅ Copiato':'⚠️ Non riuscito';"
+            "setTimeout(()=>{b.textContent='📋 Copia';},1800);};"
+            "b.onmouseover=()=>{b.style.borderColor='#D97757';b.style.color='#D97757';};"
+            "b.onmouseout=()=>{b.style.borderColor='#3A3A36';b.style.color='#C9C7BF';};"
+            "</script></body></html>").replace("__T__", safe)
+    components.html(html, height=42)
+def _regenerate():
+    msgs = st.session_state.get("messages") or []
+    idx = None
+    for i in range(len(msgs) - 1, -1, -1):
+        if msgs[i].get("role") == "user":
+            idx = i
+            break
+    if idx is None:
+        return
+    last_user = msgs[idx]
+    del msgs[idx + 1:]
+    st.session_state["regen_send"] = {
+        "text": last_user["content"], "docs": [], "images": list(last_user.get("images") or []),
+        "names": [], "deep": bool(st.session_state.get("deep_on", False)),
+        "web": bool(st.session_state.get("web_on", False)), "regen": True,
+    }
+def _send_to_telegram(text):
+    try:
+        api_call("send_telegram", {"text": clip(plain(text), 3800)})
+        _notify("✈️ Inviato su Telegram")
+    except Exception as e:
+        _notify("Invio non riuscito: %s" % e, ok=False)
+def _msg_actions(m, i, last):
+    text = str(m.get("content", ""))
+    if not text.strip():
+        return
+    is_err = text.startswith("⚠️")
+    if is_err and not last:
+        return
+    if is_err:
+        st.button("🔄 Rigenera", key="act_rg_%d" % i, on_click=_regenerate)
+        return
+    spec = [1.2, 1.3, 1.5, 6] if last else [1.2, 1.5, 6.3]
+    cols = st.columns(spec)
+    with cols[0]:
+        _copy_button(text)
+    k = 1
+    if last:
+        cols[1].button("🔄 Rigenera", key="act_rg_%d" % i, on_click=_regenerate, use_container_width=True)
+        k = 2
+    if cols[k].button("✈️ Telegram", key="act_tg_%d" % i, use_container_width=True):
+        _send_to_telegram(text)
+    if last:
+        with st.expander("📄 Testo semplice (con icona di copia)"):
+            st.code(text, language="markdown")
+def _render_msg(m, i=0, last=False):
     with st.chat_message(m["role"]):
         st.markdown(m["content"])
         if m.get("files"):
@@ -1001,11 +1076,13 @@ def _render_msg(m):
                     render_sources(m["sources"])
             if m.get("engine"):
                 st.markdown("<span class='chip'>⚙️ %s</span>" % esc(m["engine"]), unsafe_allow_html=True)
+            _msg_actions(m, i, last)
 def _generate_answer(pend, msgs, chosen, failover):
     prompt = pend["text"]
+    regen = bool(pend.get("regen"))
     with st.chat_message("assistant"):
         answer, engine, reasoning, sources = None, "", "", []
-        mm = MEM_RE.match(prompt.strip())
+        mm = None if regen else MEM_RE.match(prompt.strip())
         if mm:
             try:
                 api_call("save_memory", {"content": mm.group(1).strip()})
@@ -1014,7 +1091,7 @@ def _generate_answer(pend, msgs, chosen, failover):
             except Exception as e:
                 answer = "⚠️ Non sono riuscito a salvare in memoria: %s" % e
         has_att = bool(pend["docs"] or pend["images"])
-        if answer is None and not has_att and REM_HINT.search(prompt):
+        if answer is None and not regen and not has_att and REM_HINT.search(prompt):
             with st.spinner("Controllo se è un promemoria…"):
                 answer = extract_and_schedule_reminder(prompt)
         if answer is None:
@@ -1071,9 +1148,13 @@ def _generate_answer(pend, msgs, chosen, failover):
 def page_chat():
     msgs = st.session_state.setdefault("messages", [])
     pend = st.session_state.pop("pending_send", None)
+    regen = st.session_state.pop("regen_send", None)
     if pend:
-        msgs.append({"role": "user", "content": pend["text"], "files": pend["names"]})
+        msgs.append({"role": "user", "content": pend["text"], "files": pend["names"],
+                     "images": pend["images"]})
         save_chat_async("user", ("\u200b" if len(msgs) == 1 else "") + pend["text"])
+    elif regen and msgs and msgs[-1].get("role") == "user":
+        pend = regen
     opts = chat_model_options()
     labels = list(opts.keys())
     saved = st.session_state.get("chat_model_saved", AUTO_LABEL)
@@ -1092,8 +1173,8 @@ def page_chat():
         st.write("")
         _suggestions()
     else:
-        for m in msgs:
-            _render_msg(m)
+        for i, m in enumerate(msgs):
+            _render_msg(m, i, i == len(msgs) - 1)
         if pend:
             _generate_answer(pend, msgs, chosen, failover)
         files = _chat_controls(labels, msgs)
